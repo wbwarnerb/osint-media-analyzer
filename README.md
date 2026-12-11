@@ -84,7 +84,7 @@ Web API (all under `/api`): `POST /analyze` (multipart file), `POST /analyze-url
 
 ## How the detectors work and their limits
 
-- **ENF**: a strong 50 or 60 Hz hum is solid evidence for the broad grid region. Battery-powered phones outdoors often capture no hum, so expect *inconclusive* in that case. To pin an exact time you need a reference log from the same synchronous grid that covers the recording window.
+- **ENF**: a strong 50 or 60 Hz hum is solid evidence for the broad grid region. Battery-powered phones outdoors often capture no hum, so expect *inconclusive* in that case. To pin an exact time you need a reference log from the same synchronous grid that covers the recording window. A tone near 50/60 Hz is rejected as mains hum if it sits more than 0.2 Hz off nominal, its harmonics disagree, or its track is erratic, so motors and fans no longer pass as a grid. Reference matching is skipped for unreliable tracks (`enf-correlate --force` overrides) and reports distinct candidate times with `margin_r`, the lead of the best over the runner-up. Treat a small margin or a clip under about 2 minutes as ambiguous.
 - **Aircraft**: Doppler ratio *r = f_approach / f_recede* gives *v ≈ c·(r−1)/(r+1)*. Live ADS-B snapshots only describe current traffic. They help with recent or live footage, or with learning typical traffic, aircraft types and approach paths over a candidate site.
 - **Bioacoustics**: GBIF occurrence counts carry observer bias (lots of records from the US and Europe). Treat them as a range filter, not a probability.
 - **Speech**: the clue extraction is heuristic. Always verify by hand.

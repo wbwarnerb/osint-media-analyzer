@@ -77,3 +77,11 @@ audio{width:100%;margin:.6rem 0 .3rem}
 .warnnote{color:var(--warn);background:#2a2110;border:1px solid #5a4a1f;border-radius:8px;padding:.4rem .7rem}
 dl.meta{display:grid;grid-template-columns:max-content 1fr;gap:.2rem 1rem;margin:.4rem 0}dl.meta dt{color:var(--muted)}dl.meta dd{margin:0;word-break:break-word}
 @media(max-width:900px){.layout{grid-template-columns:1fr}aside{position:static;height:auto;border-right:0;border-bottom:1px solid var(--line)}.player-card{top:50px}}
+.scrollbox{max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:8px}
+tr.dismissed td{opacity:.45}tr.dismissed td:nth-child(2){text-decoration:line-through}
+td.x{width:1%;text-align:right}
+.xbtn{padding:.05rem .45rem;font-size:12px;line-height:1.4;color:var(--muted)}.xbtn:hover{color:var(--bad);border-color:var(--bad)}
+tr.dismissed .xbtn:hover{color:var(--ok);border-color:var(--ok)}
+.reviewbar{position:sticky;bottom:0;background:var(--card);padding:.4rem 0}
+button.primary,.btn.primary{border-color:var(--acc);background:#13233a}
+.hyp.alt{border-left-color:var(--acc2)}

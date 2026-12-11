@@ -15,6 +15,30 @@ from scipy.signal import stft
 
 from . import gbif
 
+# BirdNET also labels non-animal sounds. They carry the label in both name fields ("Gun_Gun").
+# They are kept in the detection list (a siren or gunfire can still be a clue) but never treated as species.
+SOUND_EVENT_LABELS = {"Dog", "Engine", "Environmental", "Fireworks", "Gun", "Human non-vocal", "Human vocal",
+                      "Human whistle", "Noise", "Power tools", "Siren"}
+
+
+def is_sound_event(det: dict) -> bool:
+    sci, common = (det.get("scientific_name") or "").strip(), (det.get("common_name") or "").strip()
+    return sci in SOUND_EVENT_LABELS or (bool(sci) and sci == common)
+
+
+def summarize_species(dets: list[dict]) -> list[dict]:
+    """Group detections by species: hit count, best confidence, and the times heard."""
+    species = {}
+    for d in dets:
+        s = species.setdefault(d["scientific_name"], {"scientific_name": d["scientific_name"],
+                                                      "common_name": d["common_name"], "detections": 0,
+                                                      "max_confidence": 0.0, "times": []})
+        s["detections"] += 1
+        s["max_confidence"] = max(s["max_confidence"], d["confidence"])
+        s["times"].append(d.get("start"))
+    return sorted(species.values(), key=lambda s: -s["max_confidence"])
+
+
 INSTALL_HINT = ("BirdNET is optional. Enable it with:  uv pip install -e '.[birdnet]'  "
                 "(macOS: installs tensorflow; Linux: tflite-runtime). Model weights ship with birdnetlib.")
 
@@ -39,14 +63,11 @@ def run_birdnet(wav_path: str | Path, lat=None, lon=None, date: datetime | None 
     dets = [{"common_name": d.get("common_name"), "scientific_name": d.get("scientific_name"),
              "start": d.get("start_time"), "end": d.get("end_time"),
              "confidence": round(float(d.get("confidence", 0)), 3)} for d in rec.detections]
-    species = {}
     for d in dets:
-        s = species.setdefault(d["scientific_name"], {"scientific_name": d["scientific_name"],
-                                                      "common_name": d["common_name"], "detections": 0,
-                                                      "max_confidence": 0.0})
-        s["detections"] += 1
-        s["max_confidence"] = max(s["max_confidence"], d["confidence"])
-    return {"detections": dets, "species": sorted(species.values(), key=lambda s: -s["max_confidence"])}
+        d["kind"] = "sound_event" if is_sound_event(d) else "species"
+    return {"detections": dets,
+            "species": summarize_species([d for d in dets if d["kind"] == "species"]),
+            "sound_events": summarize_species([d for d in dets if d["kind"] == "sound_event"])}
 
 
 def bird_band_activity(y, sr, fmin=1500.0, fmax=10000.0) -> dict:
@@ -121,4 +142,45 @@ def analyze(y, sr, wav_path, lat=None, lon=None, date=None, species=None, month=
                                  "--species to identify species and run GBIF range lookups.")
     else:
         out["interpretation"] = "No strong bird activity detected."
+    return out
+
+
+def review(bio: dict, dismissed: list[int], month: int | None = None, gbif_lookup: bool = True) -> dict:
+    """Recompute the species list and range overlap from the detections the analyst kept.
+
+    `dismissed` holds indices into `bio["birdnet"]["detections"]`. Sound events (gun, engine, ...)
+    never count as species, including in reports saved before they were labelled.
+    """
+    dets = (bio.get("birdnet") or {}).get("detections") or []
+    drop = {int(i) for i in dismissed if 0 <= int(i) < len(dets)}
+    kept = [d for i, d in enumerate(dets) if i not in drop]
+    species = summarize_species([d for d in kept if not is_sound_event(d)])
+    sound = summarize_species([d for d in kept if is_sound_event(d)])
+    removed = summarize_species([d for i, d in enumerate(dets) if i in drop and not is_sound_event(d)])
+    removed = [r for r in removed if r["scientific_name"] not in {s["scientific_name"] for s in species}]
+    manual = [m for m in bio.get("manual_species") or [] if m]
+    names = list(dict.fromkeys([s["scientific_name"] for s in species] + manual))
+    weights = {s["scientific_name"]: s["max_confidence"] for s in species}
+    out = {"dismissed": sorted(drop), "month": month, "kept_species": species, "sound_events": sound,
+           "removed_species": removed, "gbif": None, "regions": None,
+           "updated_at": datetime.now().astimezone().isoformat(timespec="seconds")}
+    if names and gbif_lookup:
+        try:
+            out["gbif"] = gbif.lookup_many(names, month=month, weights=weights)
+        except Exception as e:
+            out["gbif"] = {"error": str(e)}
+        try:
+            out["regions"] = gbif.region_overlap(names, month=month, weights=weights)
+        except Exception as e:
+            out["regions"] = {"error": str(e)}
+    regs = (out["regions"] or {}).get("combined_regions") or []
+    full = [r for r in regs if r["coverage"] >= 1.0]
+    if not names:
+        out["interpretation"] = "No species left after review."
+    elif regs:
+        best = full or regs[:5]
+        label = "All kept species occur in" if full else "Kept species overlap most in"
+        out["interpretation"] = f"{label}: " + ", ".join(f"{r['name']} ({r['country']})" for r in best[:8]) + "."
+    else:
+        out["interpretation"] = f"{len(names)} species kept; no GBIF range data."
     return out

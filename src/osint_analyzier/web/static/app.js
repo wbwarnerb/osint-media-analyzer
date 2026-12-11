@@ -341,7 +341,7 @@ function renderENF(e) {
     <div><small>Confidence</small><b>${num((e.confidence || 0) * 100, 0)}%</b></div>
     <div><small>SNR 50 / 60</small><b>${snr["50"] ?? "–"} / ${snr["60"] ?? "–"} dB</b></div>
     <div><small>ENF mean ± sd</small><b>${tr.mean_hz ?? "–"} ± ${tr.std_hz ?? "–"}</b></div></div>
-    <p>${esc(e.interpretation)}</p>${regions.length ? `<p class="small muted">Grid regions: ${esc(regions.slice(0, 12).join(", "))}</p>` : ""}
+    <p>${esc(e.interpretation)}</p>${(e.warnings || []).map((w) => `<p class="small muted">⚠ ${esc(w)}</p>`).join("")}${regions.length ? `<p class="small muted">Grid regions: ${esc(regions.slice(0, 12).join(", "))}</p>` : ""}
     ${tr.times ? '<canvas id="enfcanvas" width="1000" height="200"></canvas>' : ""}
     <details><summary>Harmonic table</summary><table><tr><th>Family</th><th>k</th><th>Hz</th><th>Peak</th><th>SNR dB</th></tr>${hrow("50")}${hrow("60")}</table></details>
     <div id="enfrefout">${e.reference_correlation ? refHtml(e.reference_correlation) : ""}</div>
@@ -355,7 +355,9 @@ function renderENF(e) {
   });
 }
 const refHtml = (r) => r.status !== "ok" ? `<p class="muted small">${esc(r.message || r.error || r.status)}</p>` :
-  `<table><tr><th>#</th><th>Reference start</th><th>Pearson r</th></tr>${(r.top_matches || []).map((m, i) => `<tr><td>${i + 1}</td><td>${esc(m.reference_start_utc || m.reference_start)}</td><td>${m.pearson_r}</td></tr>`).join("")}</table>`;
+  `<table><tr><th>#</th><th>Reference start</th><th>Pearson r</th></tr>${(r.top_matches || []).map((m, i) => `<tr><td>${i + 1}</td><td>${esc(m.reference_start_utc || m.reference_start)}</td><td>${m.pearson_r}</td></tr>`).join("")}</table>` +
+  (r.margin_r != null ? `<p class="small muted">Margin over runner-up: ${r.margin_r}</p>` : "") +
+  (r.warnings || []).map((w) => `<p class="small muted">⚠ ${esc(w)}</p>`).join("");
 
 function drawLine(cv, xs, ys) {
   const ctx = cv.getContext("2d"), W = cv.width, H = cv.height, p = 40;
@@ -404,31 +406,144 @@ function adsbHtml(r) {
     ${corr ? `<ul>${corr}</ul>` : ""}${ac ? `<table><tr><th>Callsign</th><th>ICAO</th><th>Type</th><th>Alt ft</th><th>GS kt</th><th>km</th><th>Src</th></tr>${ac}</table>` : ""}`;
 }
 
+// BirdNET labels non-animal sounds with the label in both name fields ("Gun_Gun"); mirrors bioacoustics.is_sound_event.
+const SOUND_EVENTS = new Set(["Dog", "Engine", "Environmental", "Fireworks", "Gun", "Human non-vocal", "Human vocal", "Human whistle", "Noise", "Power tools", "Siren"]);
+const isSoundEvent = (d) => d.kind ? d.kind === "sound_event" : (SOUND_EVENTS.has(d.scientific_name) || (!!d.scientific_name && d.scientific_name === d.common_name));
+let BIO_DISMISSED = new Set(), BIO_SAVED = "";
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
 function renderBio(bio) {
   const b = $("#biocard .body");
   if (!bio) { b.innerHTML = noRun; return; }
   if (bio.status !== "ok") return failed(b, bio);
-  const bn = bio.birdnet || {}, fb = bio.fallback || {};
-  const sp = (bn.species || []).map((s) => `<tr><td>${esc(s.common_name)}</td><td><i>${esc(s.scientific_name)}</i></td><td>${s.detections}</td><td>${s.max_confidence}</td></tr>`).join("");
-  const dets = (bn.detections || []).slice(0, 60).map((d) => `<tr><td>${tsLink(d.start, fmtT(d.start))}</td><td>${esc(d.common_name)}</td><td>${d.confidence}</td></tr>`).join("");
+  const bn = bio.birdnet || {}, fb = bio.fallback || {}, rev = bio.review || null;
+  const dets = bn.detections || [];
+  BIO_DISMISSED = new Set((rev && rev.dismissed) || []);
+  BIO_SAVED = [...BIO_DISMISSED].sort((x, y) => x - y).join(",");
+  const month = (rev && rev.month) || (REPORT.options || {}).month || "";
   const segs = (fb.segments || []).slice(0, 40).map((s) => `<tr><td>${tsLink(s.start, fmtT(s.start))}</td><td>${num(s.end - s.start, 2)} s</td><td>${s.peak_hz ?? "–"} Hz</td></tr>`).join("");
-  const combo = ((bio.gbif || {}).combined_countries || []).slice(0, 12).map((c) => `<tr><td>${esc(c.country)}</td><td>${c.species_present}</td><td>${c.coverage}</td><td>${c.score}</td></tr>`).join("");
-  b.innerHTML = `<p>${esc(bio.interpretation)}</p>
+  const combo = ((rev ? rev.gbif : bio.gbif) || {}).combined_countries || [];
+  b.innerHTML = `<p id="biointerp">${esc((rev && rev.interpretation) || bio.interpretation)}</p>
     <p>BirdNET: ${statusBadge(bn.status || "n/a")} ${bn.install_hint ? `<span class="small muted">${esc(bn.install_hint)}</span>` : ""} ${bn.error ? `<pre>${esc(bn.error)}</pre>` : ""}</p>
-    ${sp ? `<table><tr><th>Species</th><th>Scientific</th><th>Hits</th><th>Max conf</th></tr>${sp}</table>` : ""}
-    ${dets ? `<details open><summary>Detections (click ▶ to listen)</summary><table><tr><th>Time</th><th>Species</th><th>Conf</th></tr>${dets}</table></details>` : ""}
+    ${dets.length ? `<p class="small muted">Click ✕ to dismiss a wrong identification (✕ on a species dismisses all of its hits), then apply to re-check the ranges. Sound events like gun or engine are never counted as species.</p>
+    <div id="biospecies"></div>
+    <details open><summary>Detections (click ▶ to listen)</summary><div class="scrollbox"><table id="biodets"><tr><th>Time</th><th>Species</th><th>Conf</th><th></th></tr>${dets.map((d, i) =>
+      `<tr data-i="${i}"><td>${tsLink(d.start, fmtT(d.start))}</td><td>${esc(d.common_name)}${isSoundEvent(d) ? ' <span class="badge">sound</span>' : ""}</td><td>${d.confidence}</td><td class="x"><button class="xbtn" data-i="${i}"></button></td></tr>`).join("")}</table></div></details>
+    <div class="inline reviewbar"><span id="biostate" class="small muted"></span>
+      <label class="small muted">Month <select id="biomonth"><option value="">any</option>${MONTHS.map((m, i) => `<option value="${i + 1}"${+month === i + 1 ? " selected" : ""}>${m}</option>`).join("")}</select></label>
+      <button class="btn" id="bioapply">Apply &amp; re-check ranges</button>
+      <button class="btn" id="biojudge">Ask Claude where these birds place it</button></div>
+    <div id="bioreview"></div><div id="biojudgement"></div>` : ""}
     ${fb.available ? `<div class="kpi"><div><small>Bird-band activity</small><b>${num((fb.activity_ratio || 0) * 100, 1)}%</b></div><div><small>Chirp events</small><b>${fb.events}</b></div><div><small>Median peak</small><b>${fb.peak_hz_median ?? "–"} Hz</b></div><div><small>Likely birdsong</small><b>${fb.likely_birdsong ? "yes" : "no"}</b></div></div>` : ""}
     ${segs ? `<details><summary>Bird-band chirp events</summary><table><tr><th>Time</th><th>Length</th><th>Peak</th></tr>${segs}</table></details>` : ""}
-    ${combo ? `<h2>GBIF range overlap</h2><table><tr><th>Country</th><th>Species</th><th>Coverage</th><th>Score</th></tr>${combo}</table>` : ""}
-    <div class="inline"><input id="gbifsp" style="width:260px" placeholder="Species, comma-separated"><button class="btn" id="gbifbtn">GBIF lookup</button></div><div id="gbifout"></div>`;
+    ${!rev && combo.length ? `<h2>GBIF range overlap (countries)</h2><table><tr><th>Country</th><th>Species</th><th>Coverage</th></tr>${combo.slice(0, 12).map((c) => `<tr><td>${esc(c.country)}</td><td>${c.species_present}</td><td>${c.coverage}</td></tr>`).join("")}</table>` : ""}
+    <h2>Manual GBIF lookup</h2><p class="small muted">Common or scientific names, separated by commas.</p>
+    <div class="inline"><input id="gbifsp" style="width:320px" placeholder="fox sparrow, Asio otus, pacific wren"><button class="btn" id="gbifbtn">GBIF lookup</button></div><div id="gbifout"></div>`;
+  if (dets.length) {
+    $("#biodets").addEventListener("click", (ev) => { const x = ev.target.closest(".xbtn"); if (x) toggleDismiss([+x.dataset.i]); });
+    $("#bioapply").addEventListener("click", applyBioReview);
+    $("#biojudge").addEventListener("click", askBioJudgement);
+    $("#biomonth").addEventListener("change", updateBioState);
+    refreshBioReview();
+    renderBioReview(rev);
+    renderBioJudgement(bio.judgement);
+  }
   $("#gbifbtn").addEventListener("click", async () => {
     $("#gbifout").innerHTML = '<p class="muted">Querying GBIF…</p>';
     try {
-      const r = await api("/api/gbif", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ species: $("#gbifsp").value.split(",").map((s) => s.trim()).filter(Boolean) }) });
-      $("#gbifout").innerHTML = r.ranges.map((g) => `<p><b>${esc(g.species)}</b> ${statusBadge(g.status)} ${esc(((g.match || {}).scientificName) || "")}<br><span class="small">${(g.countries || []).slice(0, 10).map((c) => `${esc(c.country)} ${num(c.share * 100, 1)}%`).join(" · ")}</span></p>`).join("") +
+      const r = await api("/api/gbif", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ species: $("#gbifsp").value.split(/[,;\n]/).map((s) => s.trim()).filter(Boolean) }) });
+      $("#gbifout").innerHTML = r.ranges.map((g) => { const m = g.match || {}; return `<p><b>${esc(g.species)}</b> ${statusBadge(g.status)} <i>${esc(m.canonicalName || "")}</i>${m.matchType === "VERNACULAR" ? ' <span class="small muted">(matched by common name)</span>' : ""}<br><span class="small">${(g.countries || []).slice(0, 10).map((c) => `${esc(c.country)} ${num(c.share * 100, 1)}%`).join(" · ")}</span></p>`; }).join("") +
         ((r.combined_countries || []).length > 0 && r.ranges.length > 1 ? `<p><b>Combined:</b> ${r.combined_countries.slice(0, 10).map((c) => esc(c.country)).join(", ")}</p>` : "");
     } catch (e) { $("#gbifout").innerHTML = `<p class="err small">${esc(e.message)}</p>`; }
   });
+}
+
+function toggleDismiss(idx) {
+  const all = idx.every((i) => BIO_DISMISSED.has(i));
+  idx.forEach((i) => all ? BIO_DISMISSED.delete(i) : BIO_DISMISSED.add(i));
+  refreshBioReview();
+}
+
+function refreshBioReview() {
+  const dets = ((REPORT.detectors.bioacoustics || {}).birdnet || {}).detections || [];
+  $$("#biodets tr[data-i]").forEach((tr) => {
+    const off = BIO_DISMISSED.has(+tr.dataset.i);
+    tr.classList.toggle("dismissed", off);
+    const btn = $(".xbtn", tr); btn.textContent = off ? "↺" : "✕"; btn.title = off ? "Restore this detection" : "Dismiss as a wrong identification";
+  });
+  const sp = {};
+  dets.forEach((d, i) => { if (isSoundEvent(d)) return; const s = sp[d.scientific_name] ||= { d, idx: [], kept: 0, max: 0 }; s.idx.push(i); if (!BIO_DISMISSED.has(i)) { s.kept++; s.max = Math.max(s.max, d.confidence); } });
+  const rows = Object.values(sp).sort((x, y) => (y.kept > 0) - (x.kept > 0) || y.max - x.max || y.d.confidence - x.d.confidence);
+  $("#biospecies").innerHTML = rows.length ? `<table><tr><th>Species</th><th>Scientific</th><th>Hits kept</th><th>Best conf</th><th></th></tr>${rows.map((s) =>
+    `<tr class="${s.kept ? "" : "dismissed"}"><td>${esc(s.d.common_name)}</td><td><i>${esc(s.d.scientific_name)}</i></td><td>${s.kept} / ${s.idx.length}</td><td>${s.kept ? num(s.max, 3) : "–"}</td>
+      <td class="x"><button class="xbtn" data-idx="${s.idx.join(",")}" title="${s.kept ? "Dismiss every hit of this species" : "Restore this species"}">${s.kept ? "✕" : "↺"}</button></td></tr>`).join("")}</table>` : "";
+  $$("#biospecies .xbtn").forEach((x) => x.addEventListener("click", () => toggleDismiss(x.dataset.idx.split(",").map(Number))));
+  updateBioState();
+}
+
+function updateBioState() {
+  const rev = (REPORT.detectors.bioacoustics || {}).review;
+  const now = [...BIO_DISMISSED].sort((x, y) => x - y).join(",");
+  const dirty = !rev || now !== BIO_SAVED || $("#biomonth").value !== String(rev.month || "");
+  $("#biostate").textContent = `${BIO_DISMISSED.size} dismissed${dirty ? " · not applied yet" : " · applied"}`;
+  $("#bioapply").classList.toggle("primary", dirty);
+}
+
+async function applyBioReview() {
+  const btn = $("#bioapply"); btn.disabled = true;
+  $("#bioreview").innerHTML = '<p class="muted">Re-checking GBIF ranges for the kept species (the first lookup of a species can take a few seconds)…</p>';
+  try {
+    const month = $("#biomonth").value;
+    const r = await api(runUrl("/bio-review"), { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ dismissed: [...BIO_DISMISSED], month: month ? +month : null }) });
+    const bio = REPORT.detectors.bioacoustics; bio.review = r.review; bio.judgement = r.judgement; REPORT.summary = r.summary;
+    BIO_SAVED = [...BIO_DISMISSED].sort((x, y) => x - y).join(",");
+    $("#biointerp").textContent = r.review.interpretation;
+    renderSummary(REPORT); renderBioReview(r.review); renderBioJudgement(r.judgement); updateBioState();
+  } catch (e) { $("#bioreview").innerHTML = `<p class="err small">${esc(e.message)}</p>`; }
+  finally { btn.disabled = false; }
+}
+
+function renderBioReview(rev) {
+  if (!rev) { $("#bioreview").innerHTML = ""; return; }
+  const regs = ((rev.regions || {}).combined_regions) || [];
+  const n = (rev.kept_species || []).length;
+  const removed = (rev.removed_species || []).map((x) => x.common_name);
+  const countries = ((rev.gbif || {}).combined_countries || []).slice(0, 10).map((c) => `${esc(c.country)} (${c.species_present}/${n})`).join(", ");
+  $("#bioreview").innerHTML = `<h2>Where the kept species co-occur <span class="small muted">GBIF, ${rev.month ? MONTHS[rev.month - 1] + " records" : "all months"}</span></h2>
+    <p class="small">Kept: ${esc((rev.kept_species || []).map((x) => x.common_name).join(", ") || "none")}${removed.length ? `<br><span class="muted">Dismissed: ${esc(removed.join(", "))}</span>` : ""}</p>
+    ${regs.length ? `<table><tr><th>State / province</th><th>Country</th><th>Species in range</th><th>Typicality</th></tr>${regs.map((r) =>
+      `<tr><td>${esc(r.name)}</td><td>${esc(r.country)}</td><td>${r.species_present} / ${n}</td><td><span class="conf" style="width:${Math.round(Math.min(1, r.typicality * 1.5) * 70)}px"></span>${num(r.typicality, 2)}</td></tr>`).join("")}</table>
+    <p class="small muted">Typicality: how strongly each region features in each species' GBIF records (1 = that species' best-recorded region). Well-birded places score higher, so treat it as a ranking hint.</p>` : ""}
+    ${countries ? `<p class="small"><b>Countries:</b> ${countries}</p>` : ""}
+    ${(rev.regions || {}).error || (rev.gbif || {}).error ? `<p class="err small">${esc((rev.regions || {}).error || rev.gbif.error)}</p>` : ""}`;
+}
+
+async function askBioJudgement() {
+  const btn = $("#biojudge"); btn.disabled = true;
+  $("#biojudgement").innerHTML = '<p class="muted">Asking Claude (can take up to ~90 s)… sends the species list and range tables only, no audio.</p>';
+  try {
+    const r = await api(runUrl("/bio-judgement"), { method: "POST" });
+    if (r.status === "ok") REPORT.detectors.bioacoustics.judgement = r;
+    renderBioJudgement(r);
+  } catch (e) { $("#biojudgement").innerHTML = `<p class="err small">${esc(e.message)}</p>`; }
+  finally { btn.disabled = false; }
+}
+
+function renderBioJudgement(j) {
+  const el = $("#biojudgement");
+  if (!j) { el.innerHTML = ""; return; }
+  if (j.status === "skipped") { el.innerHTML = `<p class="muted small">Skipped: ${esc(j.reason)}</p>`; return; }
+  if (j.status !== "ok") { el.innerHTML = `<p class="err small">Claude error: ${esc(j.error || j.status)}</p>`; return; }
+  if (!j.most_likely) { el.innerHTML = `<pre>${esc(j.raw || "")}</pre>`; return; }
+  const m = j.most_likely, fit = { supports: "ok", neutral: "", conflicts: "bad" };
+  el.innerHTML = `<h2>Claude's judgement from the birds ${j.stale ? '<span class="badge warn">based on an earlier species list, ask again</span>' : ""}</h2>
+    <div class="hyp"><b>${esc(m.location)}</b> <span class="muted">${esc(m.granularity || "")}</span> ${confBar(m.confidence)}<div>${esc(m.reasoning)}</div></div>
+    <p class="small"><b>Season:</b> ${esc(j.season || "–")} · <b>Habitat:</b> ${esc(j.habitat || "–")}</p>
+    ${(j.alternatives || []).map((a) => `<div class="hyp alt"><b>${esc(a.location)}</b> ${confBar(a.confidence)}<div class="small">${esc(a.reasoning)}</div></div>`).join("")}
+    ${(j.species_notes || []).length ? `<details><summary>Per-species notes</summary><table>${j.species_notes.map((n) => `<tr><td>${esc(n.species)}</td><td><span class="badge ${fit[n.fit] || ""}">${esc(n.fit)}</span></td><td>${esc(n.note)}</td></tr>`).join("")}</table></details>` : ""}
+    ${(j.caveats || []).length ? `<ul class="small muted">${j.caveats.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
+    <div class="small muted">via ${esc(j.backend || "")}${j.model ? " · " + esc(j.model) : ""} · based on ${esc((j.based_on || []).join(", "))}</div>`;
 }
 
 function renderSpeech(s) {

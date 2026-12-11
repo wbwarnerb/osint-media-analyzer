@@ -21,6 +21,7 @@ from pydantic import BaseModel
 
 from .. import __version__, synthesis
 from ..detectors import adsb as adsb_mod
+from ..detectors import bioacoustics as bio_mod
 from ..detectors import enf as enf_mod
 from ..detectors import gbif as gbif_mod
 from ..pipeline import DETECTORS, Options, analyze, analyze_url, capabilities
@@ -352,6 +353,52 @@ def api_claude(run_id: str, model: str | None = None):
             res = {"status": "error", "error": str(e)}
     j["report"]["claude"] = res
     if res.get("status") == "ok":
+        _persist(j)
+    return res
+
+
+class BioReviewReq(BaseModel):
+    dismissed: list[int] = []
+    month: int | None = None
+
+
+def _bio(j: dict) -> dict:
+    if not j.get("report"):
+        raise HTTPException(409, "run not finished")
+    bio = (j["report"].get("detectors") or {}).get("bioacoustics") or {}
+    if not ((bio.get("birdnet") or {}).get("detections") or bio.get("manual_species")):
+        raise HTTPException(409, "No BirdNET detections or species for this run")
+    return bio
+
+
+@app.post("/api/runs/{run_id}/bio-review")
+def api_bio_review(run_id: str, req: BioReviewReq):
+    """Save which BirdNET detections the analyst dismissed and recompute the species range overlap."""
+    j = _job(run_id)
+    bio = _bio(j)
+    if req.month is not None and not 1 <= req.month <= 12:
+        raise HTTPException(422, "month must be 1-12")
+    bio["review"] = bio_mod.review(bio, req.dismissed, month=req.month)
+    if bio.get("judgement"):
+        bio["judgement"]["stale"] = True  # based on the previous species list
+    j["report"]["summary"] = synthesis.heuristic_summary(j["report"])
+    _persist(j)
+    return {"review": bio["review"], "summary": j["report"]["summary"], "judgement": bio.get("judgement")}
+
+
+@app.post("/api/runs/{run_id}/bio-judgement")
+def api_bio_judgement(run_id: str, model: str | None = None):
+    """Ask Claude where the kept species place the recording; saved into report.json."""
+    j = _job(run_id)
+    bio = _bio(j)
+    if not synthesis.claude_backend():
+        return {"status": "skipped", "reason": "No Claude backend: install the claude CLI or set ANTHROPIC_API_KEY."}
+    try:
+        res = synthesis.species_judgement(j["report"], model=model)
+    except Exception as e:
+        res = {"status": "error", "error": str(e)}
+    if res.get("status") == "ok":
+        bio["judgement"] = res
         _persist(j)
     return res
 

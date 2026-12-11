@@ -226,7 +226,8 @@ def adsb(lat, lon, radius_km, when):
 @main.command("enf-correlate")
 @click.argument("report_json", type=click.Path(exists=True, dir_okay=False))
 @click.argument("reference_csv", type=click.Path(exists=True, dir_okay=False))
-def enf_correlate(report_json, reference_csv):
+@click.option("--force", is_flag=True, help="Correlate even if the ENF track does not look like real mains hum.")
+def enf_correlate(report_json, reference_csv, force):
     """Correlate the ENF track from a saved report against a reference ENF CSV."""
     from .detectors import enf
 
@@ -234,7 +235,7 @@ def enf_correlate(report_json, reference_csv):
     tr = (rep.get("detectors", {}).get("enf") or {}).get("track")
     if not tr:
         raise click.ClickException("Report has no ENF track")
-    click.echo(json.dumps(enf.correlate_reference_csv(tr, reference_csv), indent=2))
+    click.echo(json.dumps(enf.correlate_reference_csv(tr, reference_csv, force=force), indent=2))
 
 
 @main.command()

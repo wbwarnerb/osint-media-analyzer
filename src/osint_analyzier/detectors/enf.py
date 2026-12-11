@@ -1,10 +1,14 @@
 """Detector 1: Electrical Network Frequency (mains hum) analysis.
 
-* Welch PSD with harmonic-weighted SNR around the 50 Hz family (50/100/150/200)
-  and the 60 Hz family (60/120/180/240).
-* Nominal grid classification with a confidence score.
+* Welch PSD SNR around the 50 Hz family (50/100/150/200) and the 60 Hz family
+  (60/120/180/240), scored by the strongest two harmonics so hum that only shows
+  up at 100/120 Hz (rectifier hum) is not diluted by silent harmonics.
+* Nominal grid classification with a confidence score, plus plausibility checks
+  that reject tones a real grid would not produce (too far off nominal, harmonics
+  that disagree, or an erratic track).
 * Second-by-second ENF track via zero-padded STFT + parabolic peak interpolation.
-* Sliding-window Pearson correlation of the track against a reference ENF log (CSV).
+* Sliding-window Pearson correlation of the track against a reference ENF log (CSV),
+  gated on track quality and reporting distinct peaks with a margin to the runner-up.
 """
 from __future__ import annotations
 
@@ -18,7 +22,15 @@ from scipy.signal import butter, sosfiltfilt, stft, welch
 from ..audio import decimate_to
 
 ANALYSIS_SR = 1000
-HARMONIC_WEIGHTS = {1: 1.0, 2: 1.0, 3: 0.8, 4: 0.6}
+HARMONICS = (1, 2, 3, 4)
+TOP_HARMONICS = 2              # family score = mean SNR of its strongest N harmonics
+MAX_OFFSET_HZ = 0.2            # real grids stay well within this of nominal
+MAX_HARMONIC_SPREAD_HZ = 0.1   # strong harmonics must agree once divided by k
+TRACK_BAND_HZ = 0.1            # track frames this close to the median count as in-band
+MIN_IN_BAND_FRACTION = 0.8
+MAX_MEDIAN_STEP_HZ = 0.05      # median |frame-to-frame change|; noise jumps ~0.5 Hz
+FLAT_TRACK_STD_HZ = 0.001      # flatter than this over a long clip suggests a non-grid tone
+MIN_CORRELATION_SAMPLES = 120  # shorter tracks give unreliable time matches
 
 GRID_REGIONS = {
     50: {
@@ -62,8 +74,8 @@ def harmonic_snr(y, sr, nominal):
     yd, sd = decimate_to(y, sr, ANALYSIS_SR) if sr > ANALYSIS_SR else (y, sr)
     nper = int(min(len(yd), sd * 8))
     f, psd = welch(yd, fs=sd, nperseg=nper, noverlap=nper // 2, nfft=int(2 ** np.ceil(np.log2(nper * 2))))
-    rows, wsum, score = [], 0.0, 0.0
-    for k, w in HARMONIC_WEIGHTS.items():
+    rows = []
+    for k in HARMONICS:
         c = nominal * k
         if c >= sd / 2 - 5:
             continue
@@ -71,9 +83,37 @@ def harmonic_snr(y, sr, nominal):
         if snr is None:
             continue
         rows.append({"harmonic": k, "frequency": c, "snr_db": round(snr, 2), "peak_hz": round(pf, 3)})
-        score += w * max(snr, 0.0)
-        wsum += w
-    return rows, (score / wsum if wsum else 0.0)
+    top = sorted((max(r["snr_db"], 0.0) for r in rows), reverse=True)[:TOP_HARMONICS]
+    return rows, (float(np.mean(top)) if top else 0.0)
+
+
+def track_quality(freqs, nominal, duration_s=None) -> dict:
+    """Judge whether an ENF track looks like real grid hum rather than noise or a steady machine tone."""
+    f = np.asarray(freqs, float)
+    if f.size < 3:
+        return {"reliable": False, "reasons": ["track too short"]}
+    med = float(np.median(f))
+    offset = med - nominal
+    in_band = float(np.mean(np.abs(f - med) <= TRACK_BAND_HZ))
+    step = float(np.median(np.abs(np.diff(f))))
+    reasons, warnings = [], []
+    if abs(offset) > MAX_OFFSET_HZ:
+        reasons.append(f"median {med:.3f} Hz is {offset:+.3f} Hz from nominal (grids stay within "
+                       f"±{MAX_OFFSET_HZ} Hz): likely a motor/fan tone or speed-altered audio")
+    if in_band < MIN_IN_BAND_FRACTION:
+        reasons.append(f"only {in_band:.0%} of frames within ±{TRACK_BAND_HZ} Hz of the median: track is erratic")
+    if step > MAX_MEDIAN_STEP_HZ:
+        reasons.append(f"median frame-to-frame jump {step:.3f} Hz: track is noise-like")
+    if not reasons and (duration_s or 0) >= 30 and float(np.std(f)) < FLAT_TRACK_STD_HZ:
+        warnings.append("track is unusually flat for a real grid; it may be a steady non-grid tone")
+    return {"reliable": not reasons, "reasons": reasons, "warnings": warnings,
+            "offset_hz": round(offset, 5), "in_band_fraction": round(in_band, 3), "median_step_hz": round(step, 5)}
+
+
+def harmonic_spread(rows, min_snr=6.0):
+    """Spread (Hz, normalised to the fundamental) of the peak frequencies of the strong harmonics."""
+    norm = [r["peak_hz"] / r["harmonic"] for r in rows if r["snr_db"] >= min_snr]
+    return (float(max(norm) - min(norm)), len(norm)) if len(norm) >= 2 else (0.0, len(norm))
 
 
 def classify(snr50, snr60, min_snr=6.0, min_margin=3.0):
@@ -135,7 +175,9 @@ def analyze(y, sr) -> dict:
     fam = h60 if nominal == 60 else h50
     best_h = max(fam, key=lambda r: r["snr_db"])["harmonic"] if fam else 1
     times, freqs = enf_track(y, sr, nominal, harmonic=best_h)
+    quality = None
     if len(freqs):
+        quality = track_quality(freqs, nominal, duration_s=len(y) / sr)
         result["track"] = {
             "nominal": nominal, "harmonic_used": best_h,
             "times": [round(float(v), 3) for v in times],
@@ -144,12 +186,37 @@ def analyze(y, sr) -> dict:
             "std_hz": round(float(np.std(freqs)), 5),
             "min_hz": round(float(np.min(freqs)), 5),
             "max_hz": round(float(np.max(freqs)), 5),
+            "quality": quality,
         }
+    # Plausibility: a peak near 50/60 Hz is only grid hum if it behaves like a grid.
+    rejected = []
+    if label in (50, 60):
+        spread, _ = harmonic_spread(fam)
+        if spread > MAX_HARMONIC_SPREAD_HZ:
+            rejected.append(f"strong harmonics disagree by {spread:.3f} Hz once divided by k: not one mains source")
+        if quality is None:
+            rejected.append("no ENF track could be extracted")
+        elif not quality["reliable"]:
+            rejected.extend(quality["reasons"])
+        if rejected:
+            result["candidate_nominal"] = label
+            result["rejected_because"] = rejected
+            label = "inconclusive"
+            result["nominal_frequency"] = label
+            result["confidence"] = 0.0
+    if quality and quality.get("warnings"):
+        result["warnings"] = list(quality["warnings"])
     if label in (50, 60):
         result["regions"] = GRID_REGIONS[label]
         result["interpretation"] = (
             f"Mains hum matches a {label} Hz grid (SNR {max(s50, s60):.1f} dB, margin {margin:.1f} dB). "
             + GRID_REGIONS[label]["summary"]
+        )
+    elif rejected:
+        result["regions"] = None
+        result["interpretation"] = (
+            f"A tone near {result['candidate_nominal']} Hz was found but does not behave like mains hum: "
+            + "; ".join(rejected) + "."
         )
     else:
         result["regions"] = None
@@ -205,9 +272,24 @@ def load_reference_csv(path: str | Path):
     return np.asarray(times)[order], np.asarray(freqs)[order], is_abs
 
 
+def _distinct_peaks(corr, top_n, exclusion):
+    """Indices of the highest correlation values, each at least `exclusion` lags from any already picked."""
+    picked = []
+    for i in np.argsort(corr)[::-1]:
+        if all(abs(int(i) - j) >= exclusion for j in picked):
+            picked.append(int(i))
+            if len(picked) == top_n:
+                break
+    return picked
+
+
 def correlate_reference(track_times, track_freqs, ref_times, ref_freqs, step_s=1.0, top_n=5,
                         ref_is_absolute=False, recording_offset_s=0.0) -> dict:
-    """Slide the extracted ENF track along the reference and compute Pearson r at each lag."""
+    """Slide the extracted ENF track along the reference and compute Pearson r at each lag.
+
+    Returned matches are distinct peaks (at least half the track length apart), so `margin_r`
+    (best minus runner-up) shows whether the best alignment really stands out.
+    """
     tt = np.asarray(track_times, float)
     tf = np.asarray(track_freqs, float)
     if len(tf) < 5:
@@ -224,19 +306,36 @@ def correlate_reference(track_times, track_freqs, ref_times, ref_freqs, step_s=1
     windows = np.lib.stride_tricks.sliding_window_view(r, n)
     wz = windows - windows.mean(axis=1, keepdims=True)
     corr = (wz @ qz) / (np.linalg.norm(wz, axis=1) * qn + 1e-12)
-    order = np.argsort(corr)[::-1][:top_n]
     matches = []
-    for i in order:
+    for i in _distinct_peaks(corr, top_n, exclusion=max(5, n // 2)):
         start = float(rgrid[i] - grid[0] + recording_offset_s)
         m = {"lag_index": int(i), "reference_start": start, "pearson_r": round(float(corr[i]), 4)}
         if ref_is_absolute:
             m["reference_start_utc"] = datetime.fromtimestamp(start, tz=timezone.utc).isoformat()
         matches.append(m)
+    best_r = matches[0]["pearson_r"]
+    second_r = matches[1]["pearson_r"] if len(matches) > 1 else None
+    warnings = []
+    if n < MIN_CORRELATION_SAMPLES:
+        warnings.append(f"only {n} s of ENF compared; matches under ~{MIN_CORRELATION_SAMPLES} s are unreliable")
+    if second_r is not None and best_r - second_r < 0.1:
+        warnings.append(f"best match barely beats the runner-up (r {best_r} vs {second_r}): timestamp is ambiguous")
     return {"status": "ok", "samples_compared": n, "best": matches[0], "top_matches": matches,
-            "correlation_curve_len": int(len(corr))}
+            "second_best_r": second_r,
+            "margin_r": round(best_r - second_r, 4) if second_r is not None else None,
+            "warnings": warnings, "correlation_curve_len": int(len(corr))}
 
 
-def correlate_reference_csv(track: dict, csv_path: str | Path, **kw) -> dict:
+def correlate_reference_csv(track: dict, csv_path: str | Path, force: bool = False, **kw) -> dict:
+    """Correlate a track against a reference CSV, refusing tracks that do not look like real ENF.
+
+    Quality is recomputed from the track itself so reports saved before this check still get it.
+    """
+    if not force:
+        q = track_quality(track.get("freqs") or [], track.get("nominal", 60))
+        if not q["reliable"]:
+            return {"status": "skipped", "quality": q,
+                    "message": "ENF track is not reliable enough to time-match: " + "; ".join(q["reasons"])}
     rt, rf, is_abs = load_reference_csv(csv_path)
     return correlate_reference(track["times"], track["freqs"], rt, rf, ref_is_absolute=is_abs, **kw)
 

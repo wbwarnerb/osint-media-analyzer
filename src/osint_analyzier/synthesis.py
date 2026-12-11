@@ -29,7 +29,17 @@ def heuristic_summary(report: dict) -> dict:
         hyps.append({"region": f"{grid} Hz grid region", "basis": "ENF",
                      "candidates": (enf.get("regions") or {}).get("regions", []), "confidence": enf.get("confidence", 0)})
     bio = d.get("bioacoustics") or {}
-    combo = ((bio.get("gbif") or {}).get("combined_countries")) or []
+    rev = bio.get("review") or {}
+    combo = ((rev.get("gbif") if rev else bio.get("gbif")) or {}).get("combined_countries") or []
+    regs = ((rev.get("regions") or {}).get("combined_regions")) or []
+    if regs:
+        full = [r for r in regs if r["coverage"] >= 1.0] or regs
+        names = [f"{r['name']} ({r['country']})" for r in full[:8]]
+        evidence.append({"detector": "bioacoustics", "weight": 0.5,
+                         "finding": f"{len(rev.get('kept_species') or [])} analyst-reviewed species co-occur in: "
+                                    + ", ".join(names[:5])})
+        hyps.append({"region": "Reviewed species range (states/provinces)", "basis": "BirdNET (reviewed) + GBIF",
+                     "candidates": names, "confidence": round(min(0.8, full[0]["coverage"] * 0.75), 3)})
     if combo:
         evidence.append({"detector": "bioacoustics", "weight": 0.5,
                          "finding": "Species range overlap: " + ", ".join(c["country"] for c in combo[:5])})
@@ -80,8 +90,21 @@ def _slim(report: dict) -> dict:
     bio = r.get("detectors", {}).get("bioacoustics") or {}
     if bio.get("fallback"):
         bio["fallback"].pop("segments", None)
+    rev = bio.get("review")
+    if rev and bio.get("birdnet"):
+        # The analyst's review wins: send only kept detections, and say what was rejected.
+        drop = set(rev.get("dismissed") or [])
+        dets = bio["birdnet"].get("detections") or []
+        bio["birdnet"]["detections"] = [x for i, x in enumerate(dets) if i not in drop]
+        bio["birdnet"]["species"] = rev.get("kept_species") or []
+        bio["birdnet"]["sound_events"] = rev.get("sound_events") or []
+        bio["analyst_rejected_species"] = [x["common_name"] for x in rev.get("removed_species") or []]
+        bio["gbif"] = rev.get("gbif")
+        bio["species"] = [x["scientific_name"] for x in rev.get("kept_species") or []]
     if (bio.get("birdnet") or {}).get("detections"):
         bio["birdnet"]["detections"] = bio["birdnet"]["detections"][:40]
+    if (bio.get("gbif") or {}).get("ranges"):
+        bio["gbif"] = {k: v for k, v in bio["gbif"].items() if k != "ranges"}
     sp = r.get("detectors", {}).get("speech") or {}
     sp.pop("segments", None)
     if sp.get("transcript") and len(sp["transcript"]) > 6000:
@@ -169,8 +192,71 @@ def run_claude_cli(prompt: str, model: str | None = None, timeout: float | None 
 
 
 def claude_synthesis(report: dict, model: str | None = None, backend: str | None = None, timeout=None) -> dict:
+    return _ask_claude(PROMPT + json.dumps(_slim(report), indent=1), model=model, backend=backend, timeout=timeout)
+
+
+SPECIES_PROMPT = """You are an ornithologist helping an OSINT analyst. BirdNET identified the species below in the AUDIO of a
+video, and the analyst has already removed the detections they judged wrong. Using your knowledge of each species'
+breeding, wintering and migration ranges, habitat and vocal behaviour (song vs. call), make a judgement call about
+where and in what season this recording was most likely made. Be as specific as the evidence honestly allows
+(region, habitat, even a likely area), and say how confident you are.
+
+The GBIF overlap tables are occurrence-record counts. They are biased toward well-birded places (e.g. California),
+so use them as a range check, not a ranking. BirdNET scores under about 0.5 are often wrong: flag any kept species
+that does not fit the rest of the assemblage as a likely misidentification. Sound events (gun, engine, siren, human
+voice) are context about the setting, not species. If a month is given, use it; otherwise infer the likely season.
+
+Respond with ONLY a JSON object of the form:
+{"most_likely":{"location":"...","granularity":"country|region|site","confidence":0.0,"reasoning":"..."},
+"alternatives":[{"location":"...","confidence":0.0,"reasoning":"..."}],
+"season":"...","habitat":"...",
+"species_notes":[{"species":"...","fit":"supports|neutral|conflicts","note":"..."}],
+"caveats":["..."]}
+
+EVIDENCE:
+"""
+
+
+def species_evidence(report: dict) -> dict:
+    """Compact, species-only view of a run for the species judgement (uses the analyst's review if any)."""
+    d = report.get("detectors") or {}
+    bio = d.get("bioacoustics") or {}
+    rev = bio.get("review") or {}
+    bn = bio.get("birdnet") or {}
+    keep = lambda xs: [{k: x.get(k) for k in ("common_name", "scientific_name", "detections", "max_confidence")}
+                       for x in xs or []]
+    species = rev.get("kept_species") if rev else [x for x in bn.get("species") or []
+                                                      if x.get("scientific_name") != x.get("common_name")]
+    regs = ((rev.get("regions") or {}).get("combined_regions")) or []
+    combo = ((rev.get("gbif") if rev else bio.get("gbif")) or {}).get("combined_countries") or []
+    enf = d.get("enf") or {}
+    month = rev.get("month") or (report.get("options") or {}).get("month")
+    return {
+        "kept_species": keep(species),
+        "manual_species": bio.get("manual_species") or [],
+        "analyst_rejected_species": [x["common_name"] for x in rev.get("removed_species") or []],
+        "sound_events": keep(rev.get("sound_events") if rev else bn.get("sound_events")),
+        "month": month,
+        "recording_start": (report.get("input") or {}).get("recording_start"),
+        "gbif_state_province_overlap": [{k: r.get(k) for k in ("name", "country", "coverage", "typicality")}
+                                        for r in regs[:15]],
+        "gbif_country_overlap": [{k: c.get(k) for k in ("country", "coverage")} for c in combo[:10]],
+        "mains_grid_hz": enf.get("nominal_frequency"),
+    }
+
+
+def species_judgement(report: dict, model: str | None = None, backend: str | None = None, timeout=None) -> dict:
+    ev = species_evidence(report)
+    if not ev["kept_species"] and not ev["manual_species"]:
+        return {"status": "skipped", "reason": "No species left to judge."}
+    res = _ask_claude(SPECIES_PROMPT + json.dumps(ev, indent=1), model=model, backend=backend, timeout=timeout)
+    if res.get("status") == "ok":
+        res["based_on"] = [x["common_name"] for x in ev["kept_species"]] + ev["manual_species"]
+    return res
+
+
+def _ask_claude(payload: str, model: str | None = None, backend: str | None = None, timeout=None) -> dict:
     backend = backend or claude_backend()
-    payload = PROMPT + json.dumps(_slim(report), indent=1)
     if backend == "api":
         key = os.environ["ANTHROPIC_API_KEY"]
         r = httpx.post("https://api.anthropic.com/v1/messages", timeout=timeout or CLAUDE_API_TIMEOUT,
