@@ -188,7 +188,7 @@ def api_claude(job_id: str, model: str | None = None):
     if not j.get("report"):
         raise HTTPException(409, "job not finished")
     if not synthesis.claude_backend():
-        return JSONResponse({"status": "skipped", "reason": "Set ANTHROPIC_API_KEY or install the claude CLI."})
+        return JSONResponse({"status": "skipped", "reason": "Set ANTHROPIC_API_KEY (or OSINT_ALLOW_CLAUDE_CLI=1)."})
     try:
         res = synthesis.claude_synthesis(j["report"], model=model)
     except Exception as e:

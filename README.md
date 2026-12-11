@@ -8,7 +8,7 @@ Audio geolocation OSINT toolkit. Drop in a video or audio file and it pulls out 
 | **Aircraft + open ADS-B** | Removes stationary hum, tracks moving narrowband harmonics in 30–500 Hz, flags downward Doppler sweeps (approach → recede), and estimates closest-approach time, Δf and source speed. Optionally queries **airplanes.live** and **OpenSky** near a candidate lat/lon and ranks nearby aircraft against each pass | ✅ (network needed for ADS-B) |
 | **Bioacoustics** | **BirdNET** species detection (optional extra), a spectral bird-band fallback that always runs, and **GBIF** occurrence-by-country range lookups (cached) to see where the detected species overlap | ✅ fallback + GBIF · BirdNET is optional |
 | **Speech / accent** | Local Whisper transcription (faster-whisper or openai-whisper), detected language + probability, timestamped segments, and heuristic clue extraction (places, currencies, regional slang, phone/address/postcode patterns) | optional extra |
-| **Claude synthesis** | Sends the **structured findings only (never audio)** to Claude for ranked geolocation hypotheses. Uses `ANTHROPIC_API_KEY`, or falls back to the local `claude` CLI | optional |
+| **Claude synthesis** | Sends the **structured findings only (never audio)** to Claude for ranked geolocation hypotheses. Uses `ANTHROPIC_API_KEY`, or the local `claude` CLI if you opt in with `OSINT_ALLOW_CLAUDE_CLI=1` | optional |
 
 An offline rule-based summary (for example ENF grid ∩ species range) always runs, with or without Claude.
 
@@ -31,7 +31,8 @@ osint-analyzier setup-models --whisper base      # pre-download weights once (ti
 
 uv pip install -e '.[birdnet]'                   # birdnetlib + TensorFlow (macOS) / tflite-runtime (Linux)
 
-export ANTHROPIC_API_KEY=sk-ant-...              # enables --claude (or have the `claude` CLI logged in)
+export ANTHROPIC_API_KEY=sk-ant-...              # enables --claude / the UI toggle
+export OSINT_ALLOW_CLAUDE_CLI=1                  # alternative: use the local `claude -p` CLI (must work non-interactively)
 export OSINT_CLAUDE_MODEL=claude-sonnet-4-5      # optional model override
 export OPENSKY_CLIENT_ID=... OPENSKY_CLIENT_SECRET=...   # optional: historical OpenSky lookups
 ```
