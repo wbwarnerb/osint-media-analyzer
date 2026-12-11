@@ -1,0 +1,143 @@
+"""End-to-end analysis pipeline."""
+from __future__ import annotations
+
+import json
+import time
+import traceback
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+
+from . import __version__, audio, spectrogram, synthesis
+from .detectors import adsb, aircraft, bioacoustics, enf, speech
+
+DETECTORS = ("enf", "bioacoustics", "speech", "aircraft")
+
+
+@dataclass
+class Options:
+    sr: int = audio.DEFAULT_SR
+    detectors: tuple[str, ...] = DETECTORS
+    lat: float | None = None
+    lon: float | None = None
+    radius_km: float = 40.0
+    adsb: bool = False
+    adsb_time: int | None = None           # unix seconds for historical OpenSky lookups
+    recording_start: datetime | None = None
+    species: list[str] = field(default_factory=list)
+    month: int | None = None
+    use_birdnet: bool = True
+    gbif: bool = True
+    whisper_model: str = "base"
+    language: str | None = None
+    allow_model_download: bool = True
+    enf_reference_csv: str | None = None
+    claude: bool = False
+    claude_model: str | None = None
+    spectrograms: bool = True
+
+
+def _run(name, fn, timings, errors):
+    t0 = time.time()
+    try:
+        return fn()
+    except Exception as e:  # never let one detector break the run
+        errors[name] = f"{type(e).__name__}: {e}"
+        return {"status": "error", "error": str(e), "trace": traceback.format_exc(limit=3)}
+    finally:
+        timings[name] = round(time.time() - t0, 3)
+
+
+def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
+            progress: Callable[[str], None] | None = None) -> dict:
+    opts = opts or Options()
+    src, out_dir = Path(src), Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    say = progress or (lambda m: None)
+    timings, errors = {}, {}
+
+    say("Extracting audio")
+    meta = audio.ffprobe_metadata(src)
+    clip = audio.prepare(src, out_dir, sr=opts.sr)
+    y, sr = clip.samples, clip.sr
+    rec_start = opts.recording_start
+    if rec_start is None and meta.get("creation_time"):
+        try:
+            rec_start = datetime.fromisoformat(str(meta["creation_time"]).replace("Z", "+00:00"))
+        except ValueError:
+            pass
+    month = opts.month or (rec_start.month if rec_start else None)
+
+    report: dict = {
+        "tool": "osint-analyzier", "version": __version__,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "input": {"file": src.name, "duration_s": round(clip.duration, 3), "sample_rate": sr,
+                  "metadata": meta, "recording_start": rec_start.isoformat() if rec_start else None},
+        "options": {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in opts.__dict__.items()},
+        "detectors": {}, "spectrograms": {}, "timings": timings, "errors": errors,
+    }
+    d = report["detectors"]
+    rms = float(np.sqrt(np.mean(y ** 2))) if y.size else 0.0
+    report["input"]["rms_dbfs"] = round(20 * np.log10(rms + 1e-12), 2)
+
+    if "enf" in opts.detectors:
+        say("ENF mains-hum analysis")
+        d["enf"] = _run("enf", lambda: enf.analyze(y, sr), timings, errors)
+        tr = (d["enf"] or {}).get("track")
+        if tr and opts.enf_reference_csv:
+            d["enf"]["reference_correlation"] = _run(
+                "enf_reference", lambda: enf.correlate_reference_csv(tr, opts.enf_reference_csv), timings, errors)
+    if "aircraft" in opts.detectors:
+        say("Aircraft Doppler analysis")
+        d["aircraft"] = _run("aircraft", lambda: aircraft.analyze(y, sr), timings, errors)
+        if opts.adsb and opts.lat is not None and opts.lon is not None:
+            say("Querying open ADS-B feeds")
+            evs = (d["aircraft"] or {}).get("events", [])
+            d["adsb"] = _run("adsb", lambda: adsb.analyze(evs, opts.lat, opts.lon, opts.radius_km,
+                                                          when=opts.adsb_time, recording_start=rec_start),
+                             timings, errors)
+    if "bioacoustics" in opts.detectors:
+        say("Bioacoustics (BirdNET / GBIF)")
+        d["bioacoustics"] = _run("bioacoustics", lambda: bioacoustics.analyze(
+            y, sr, clip.path, lat=opts.lat, lon=opts.lon, date=rec_start, species=opts.species, month=month,
+            use_birdnet=opts.use_birdnet, gbif_lookup=opts.gbif), timings, errors)
+    if "speech" in opts.detectors:
+        say("Speech / language analysis")
+        d["speech"] = _run("speech", lambda: speech.analyze(clip.path, model_size=opts.whisper_model,
+                                                            language=opts.language,
+                                                            allow_download=opts.allow_model_download),
+                           timings, errors)
+
+    if opts.spectrograms:
+        say("Rendering spectrograms")
+        markers = (d.get("aircraft") or {}).get("events") or []
+        report["spectrograms"] = _run("spectrograms", lambda: spectrogram.render_all(y, sr, out_dir, markers),
+                                      timings, errors)
+        tr = (d.get("enf") or {}).get("track")
+        if tr and isinstance(report["spectrograms"], dict) and "status" not in report["spectrograms"]:
+            m = spectrogram.render_enf_track(tr["times"], tr["freqs"], tr["nominal"], out_dir / "enf_track.png")
+            if m:
+                report["spectrograms"]["enf_track"] = m
+
+    say("Synthesising")
+    report["summary"] = synthesis.heuristic_summary(report)
+    if opts.claude:
+        say("Claude synthesis")
+        report["claude"] = _run("claude", lambda: synthesis.claude_synthesis(report, model=opts.claude_model),
+                                timings, errors)
+    (out_dir / "report.json").write_text(json.dumps(report, indent=2, default=str))
+    say("Done")
+    return report
+
+
+def capabilities() -> dict:
+    return {
+        "ffmpeg": bool(audio.ffmpeg_path()),
+        "birdnet": bioacoustics.birdnet_available(),
+        "speech_backend": speech.backend_available(),
+        "claude_backend": synthesis.claude_backend(),
+        "detectors": list(DETECTORS),
+    }

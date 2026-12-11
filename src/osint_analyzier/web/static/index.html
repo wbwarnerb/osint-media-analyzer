@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>osint-analyzier · audio geolocation</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div class="brand"><span class="dot"></span> osint-analyzier <small>audio geolocation</small></div>
+  <div id="caps" class="caps"></div>
+</header>
+
+<main>
+  <section class="card" id="upload-card">
+    <div id="drop" class="drop">
+      <input type="file" id="file" accept="video/*,audio/*,.mkv,.mov,.mp4,.wav,.mp3,.m4a,.flac,.ogg,.webm" hidden>
+      <div class="drop-inner">
+        <div class="big">Drop a video or audio file</div>
+        <div class="muted">or <a href="#" id="browse">browse</a> · mp4 / mov / mkv / webm / wav / mp3 / m4a / flac</div>
+        <div id="filename" class="filename"></div>
+      </div>
+    </div>
+    <details class="opts">
+      <summary>Options</summary>
+      <div class="grid">
+        <label>Detectors
+          <div class="checks">
+            <label><input type="checkbox" name="det" value="enf" checked> ENF</label>
+            <label><input type="checkbox" name="det" value="bioacoustics" checked> Bioacoustics</label>
+            <label><input type="checkbox" name="det" value="speech" checked> Speech</label>
+            <label><input type="checkbox" name="det" value="aircraft" checked> Aircraft</label>
+          </div>
+        </label>
+        <label>Candidate lat <input id="lat" placeholder="e.g. 47.6062"></label>
+        <label>Candidate lon <input id="lon" placeholder="e.g. -122.3321"></label>
+        <label>Radius (km) <input id="radius" value="40"></label>
+        <label>Recorded at (ISO) <input id="recorded" placeholder="2026-06-01T14:30:00Z"></label>
+        <label>Species to range-check <input id="species" placeholder="Turdus merula, Corvus corax"></label>
+        <label>Month (1-12) <input id="month" placeholder="auto from metadata"></label>
+        <label>Whisper model
+          <select id="wmodel"><option>tiny</option><option selected>base</option><option>small</option><option>medium</option><option>large-v3</option></select>
+        </label>
+        <label>Language <input id="lang" placeholder="auto"></label>
+        <div class="checks">
+          <label><input type="checkbox" id="adsb"> Query ADS-B near lat/lon</label>
+          <label><input type="checkbox" id="birdnet" checked> BirdNET</label>
+          <label><input type="checkbox" id="gbif" checked> GBIF lookup</label>
+          <label><input type="checkbox" id="claude"> Claude synthesis</label>
+        </div>
+      </div>
+    </details>
+    <div class="row">
+      <button id="go" class="primary" disabled>Analyze</button>
+      <span id="status" class="muted"></span>
+      <span class="spacer"></span>
+      <select id="history"><option value="">Previous runs…</option></select>
+    </div>
+    <div id="log" class="log"></div>
+  </section>
+
+  <section id="results" hidden>
+    <section class="card summary">
+      <div class="row"><h2>Geolocation summary</h2><span class="spacer"></span>
+        <a id="htmlreport" target="_blank" class="btn">HTML report</a>
+        <a id="jsonreport" target="_blank" class="btn">JSON</a>
+        <button id="claudebtn" class="btn">Ask Claude</button></div>
+      <div id="headline" class="headline"></div>
+      <div id="hyps"></div>
+      <div id="evidence"></div>
+      <div id="claudeout"></div>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <h2>Spectrogram viewer</h2><span class="spacer"></span>
+        <div class="tabs" id="spectabs"></div>
+      </div>
+      <div class="viewer" id="viewer">
+        <div class="stage" id="stage"><img id="specimg" alt="spectrogram"><div id="overlay"></div></div>
+        <div class="readout" id="readout"></div>
+      </div>
+      <div class="row small muted">Scroll to zoom · drag to pan · double-click to reset
+        <span class="spacer"></span>
+        <button class="btn" id="zin">＋</button><button class="btn" id="zout">－</button><button class="btn" id="zreset">Reset</button>
+      </div>
+    </section>
+
+    <div class="cols">
+      <section class="card" id="enfcard"><h2>⚡ ENF mains hum</h2><div class="body"></div></section>
+      <section class="card" id="aircard"><h2>✈️ Aircraft & ADS-B</h2><div class="body"></div></section>
+      <section class="card" id="biocard"><h2>🐦 Bioacoustics</h2><div class="body"></div></section>
+      <section class="card" id="speechcard"><h2>🗣️ Speech & clues</h2><div class="body"></div></section>
+    </div>
+  </section>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>

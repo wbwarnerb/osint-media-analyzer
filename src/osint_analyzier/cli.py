@@ -1,0 +1,221 @@
+"""Command-line interface: `osint-analyzier analyze|web|doctor|gbif|adsb|enf-correlate|setup-models|demo`."""
+from __future__ import annotations
+
+import json
+import shutil
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import click
+
+from . import __version__
+from .pipeline import DETECTORS, Options, analyze as run_analysis, capabilities
+
+
+def _echo_summary(report: dict):
+    d = report["detectors"]
+    click.secho(f"\n== {report['input']['file']}  ({report['input']['duration_s']} s @ {report['input']['sample_rate']} Hz)",
+                bold=True)
+    for name in ("enf", "aircraft", "adsb", "bioacoustics", "speech"):
+        if name in d:
+            body = d[name] or {}
+            st = body.get("status", "?")
+            color = "green" if st == "ok" else ("yellow" if st in ("not_installed", "skipped") else "red")
+            click.secho(f"[{name}] {st}", fg=color, bold=True)
+            msg = body.get("interpretation") or body.get("error") or body.get("install_hint") or body.get("note")
+            if msg:
+                click.echo("   " + str(msg))
+    s = report.get("summary", {})
+    click.secho("\nSummary: " + s.get("headline", ""), fg="cyan", bold=True)
+    for h in s.get("hypotheses", [])[:5]:
+        click.echo(f"  - {h['region']} [{h['basis']}, conf {h['confidence']}]: {', '.join(map(str, h['candidates'][:8]))}")
+    cl = report.get("claude")
+    if cl:
+        if cl.get("hypotheses"):
+            click.secho("\nClaude hypotheses:", fg="magenta", bold=True)
+            for h in cl["hypotheses"]:
+                click.echo(f"  {h.get('rank')}. {h.get('location')} (conf {h.get('confidence')}): {h.get('reasoning')}")
+        else:
+            click.echo(f"\nClaude: {cl.get('status')} {cl.get('reason') or cl.get('error') or cl.get('raw', '')[:300]}")
+    if report.get("errors"):
+        click.secho(f"\nDetector errors: {report['errors']}", fg="red")
+
+
+@click.group()
+@click.version_option(__version__)
+def main():
+    """Audio geolocation OSINT toolkit (ENF, bioacoustics, speech, aircraft/ADS-B)."""
+
+
+@main.command()
+@click.argument("media", type=click.Path(exists=True, dir_okay=False))
+@click.option("--out", "out_json", type=click.Path(dir_okay=False), help="Write report JSON here.")
+@click.option("--html", "out_html", type=click.Path(dir_okay=False), help="Write standalone HTML report here.")
+@click.option("--work-dir", type=click.Path(file_okay=False), help="Where to put audio.wav + spectrogram PNGs "
+              "(default: runs/<name>-<timestamp>).")
+@click.option("--detectors", default=",".join(DETECTORS), show_default=True, help="Comma-separated subset.")
+@click.option("--sr", default=32000, show_default=True, help="Extraction sample rate (Hz).")
+@click.option("--lat", type=float, help="Candidate latitude (BirdNET filter + ADS-B lookup).")
+@click.option("--lon", type=float, help="Candidate longitude.")
+@click.option("--radius-km", default=40.0, show_default=True)
+@click.option("--adsb/--no-adsb", default=False, help="Query airplanes.live/OpenSky near --lat/--lon.")
+@click.option("--adsb-time", type=int, help="Unix time for historical OpenSky snapshot (needs OpenSky account).")
+@click.option("--recorded-at", help="Recording start time ISO-8601 (overrides container creation_time).")
+@click.option("--species", multiple=True, help="Species to range-check on GBIF (repeatable), e.g. 'Turdus merula'.")
+@click.option("--month", type=int, help="Restrict GBIF occurrences to this month (1-12).")
+@click.option("--no-birdnet", is_flag=True, help="Skip BirdNET even if installed.")
+@click.option("--no-gbif", is_flag=True, help="Skip GBIF network lookups.")
+@click.option("--whisper-model", default="base", show_default=True, help="tiny/base/small/medium/large-v3")
+@click.option("--language", help="Force transcription language code (e.g. en).")
+@click.option("--offline", is_flag=True, help="Never download models (use cached weights only).")
+@click.option("--enf-reference", type=click.Path(exists=True, dir_okay=False),
+              help="Reference ENF CSV (timestamp,frequency) to cross-correlate against.")
+@click.option("--claude", is_flag=True, help="Send structured findings (never audio) to Claude for ranked hypotheses.")
+@click.option("--claude-model", help="Override Claude model id.")
+@click.option("--quiet", is_flag=True)
+def analyze(media, out_json, out_html, work_dir, detectors, sr, lat, lon, radius_km, adsb, adsb_time, recorded_at,
+            species, month, no_birdnet, no_gbif, whisper_model, language, offline, enf_reference, claude,
+            claude_model, quiet):
+    """Analyse a video or audio file for geolocation clues."""
+    media = Path(media)
+    if work_dir is None:
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        work_dir = Path("runs") / f"{media.stem}-{stamp}"
+    rec = datetime.fromisoformat(recorded_at.replace("Z", "+00:00")) if recorded_at else None
+    if rec and rec.tzinfo is None:
+        rec = rec.replace(tzinfo=timezone.utc)
+    opts = Options(sr=sr, detectors=tuple(x.strip() for x in detectors.split(",") if x.strip()), lat=lat, lon=lon,
+                   radius_km=radius_km, adsb=adsb, adsb_time=adsb_time, recording_start=rec, species=list(species),
+                   month=month, use_birdnet=not no_birdnet, gbif=not no_gbif, whisper_model=whisper_model,
+                   language=language, allow_model_download=not offline, enf_reference_csv=enf_reference,
+                   claude=claude, claude_model=claude_model)
+    progress = None if quiet else (lambda m: click.secho(f"… {m}", fg="bright_black", err=True))
+    report = run_analysis(media, work_dir, opts, progress=progress)
+    if out_json:
+        Path(out_json).write_text(json.dumps(report, indent=2, default=str))
+    if out_html:
+        from .report import render_html
+
+        render_html(report, work_dir, out_html)
+    if not quiet:
+        _echo_summary(report)
+        click.echo(f"\nArtifacts: {Path(work_dir).resolve()}")
+        if out_json:
+            click.echo(f"JSON: {Path(out_json).resolve()}")
+        if out_html:
+            click.echo(f"HTML: {Path(out_html).resolve()}")
+
+
+@main.command()
+@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--port", default=8765, show_default=True)
+@click.option("--open/--no-open", "open_browser", default=True, help="Open the browser automatically.")
+def web(host, port, open_browser):
+    """Launch the local web UI."""
+    import uvicorn
+
+    if open_browser:
+        import threading
+        import webbrowser
+
+        threading.Timer(1.2, lambda: webbrowser.open(f"http://{host}:{port}")).start()
+    click.secho(f"osint-analyzier web UI → http://{host}:{port}  (Ctrl+C to stop)", fg="cyan", bold=True)
+    uvicorn.run("osint_analyzier.web.app:app", host=host, port=port, log_level="info")
+
+
+@main.command()
+def doctor():
+    """Show which detectors/backends are ready."""
+    caps = capabilities()
+    ok = lambda b: click.style("ready", fg="green") if b else click.style("missing", fg="yellow")  # noqa: E731
+    click.echo(f"python         {sys.version.split()[0]}")
+    click.echo(f"ffmpeg         {ok(caps['ffmpeg'])}  {shutil.which('ffmpeg') or 'brew install ffmpeg'}")
+    click.echo(f"ENF            {ok(True)}")
+    click.echo(f"Aircraft/ADS-B {ok(True)}  (network needed for ADS-B)")
+    click.echo(f"GBIF lookup    {ok(True)}  (network)")
+    bn_hint = "" if caps["birdnet"] else "uv pip install -e '.[birdnet]'"
+    sp_hint = caps["speech_backend"] or "uv pip install -e '.[speech]'"
+    cl_hint = caps["claude_backend"] or "export ANTHROPIC_API_KEY=..."
+    click.echo(f"BirdNET        {ok(caps['birdnet'])}  {bn_hint}")
+    click.echo(f"Whisper        {ok(caps['speech_backend'])}  {sp_hint}")
+    click.echo(f"Claude         {ok(caps['claude_backend'])}  {cl_hint}")
+
+
+@main.command("setup-models")
+@click.option("--whisper", "whisper_model", default="base", show_default=True)
+def setup_models(whisper_model):
+    """Pre-download Whisper weights (BirdNET weights ship inside birdnetlib)."""
+    from .detectors import speech
+
+    click.echo(speech.setup_models(whisper_model))
+
+
+@main.command()
+@click.argument("species", nargs=-1, required=True)
+@click.option("--month", type=int)
+def gbif(species, month):
+    """GBIF range/country lookup for one or more species names."""
+    from .detectors import gbif as g
+
+    res = g.lookup_many(list(species), month=month)
+    for r in res["ranges"]:
+        click.secho(f"\n{r['species']}  [{r['status']}]  {r.get('match', {}).get('scientificName', '')}", bold=True)
+        for c in r.get("countries", [])[:10]:
+            click.echo(f"  {c['country']}  {c['count']:>9}  {c['share'] * 100:5.1f}%")
+    if len(res["ranges"]) > 1:
+        click.secho("\nCombined (co-occurrence):", fg="cyan", bold=True)
+        for c in res["combined_countries"][:10]:
+            click.echo(f"  {c['country']}  coverage {c['coverage']:.2f}  score {c['score']:.3f}")
+    if res["errors"]:
+        click.secho(f"errors: {res['errors']}", fg="red")
+
+
+@main.command()
+@click.option("--lat", type=float, required=True)
+@click.option("--lon", type=float, required=True)
+@click.option("--radius-km", default=40.0, show_default=True)
+@click.option("--time", "when", type=int, help="Unix time (OpenSky historical, needs credentials).")
+def adsb(lat, lon, radius_km, when):
+    """List aircraft currently (or at --time) near a point via airplanes.live + OpenSky."""
+    from .detectors import adsb as a
+
+    res = a.fetch_aircraft(lat, lon, radius_km, when=when)
+    click.echo(f"{len(res['aircraft'])} aircraft within {radius_km} km")
+    for ac in res["aircraft"][:40]:
+        click.echo(f"  {ac.get('callsign') or '-':9} {ac.get('icao24') or '':7} {ac.get('type') or '':5} "
+                   f"alt {ac.get('alt_ft')} ft  gs {ac.get('gs_kts')} kt  {ac['distance_km']} km  [{ac['source']}]")
+    if res["errors"]:
+        click.secho(f"errors: {res['errors']}", fg="yellow")
+
+
+@main.command("enf-correlate")
+@click.argument("report_json", type=click.Path(exists=True, dir_okay=False))
+@click.argument("reference_csv", type=click.Path(exists=True, dir_okay=False))
+def enf_correlate(report_json, reference_csv):
+    """Correlate the ENF track from a saved report against a reference ENF CSV."""
+    from .detectors import enf
+
+    rep = json.loads(Path(report_json).read_text())
+    tr = (rep.get("detectors", {}).get("enf") or {}).get("track")
+    if not tr:
+        raise click.ClickException("Report has no ENF track")
+    click.echo(json.dumps(enf.correlate_reference_csv(tr, reference_csv), indent=2))
+
+
+@main.command()
+@click.argument("dst", type=click.Path(dir_okay=False), default="demo_60hz_aircraft.wav")
+@click.option("--grid", type=click.Choice(["50", "60"]), default="60")
+@click.option("--seconds", default=60.0)
+def demo(dst, grid, seconds):
+    """Generate a synthetic test WAV (mains hum + harmonics + Doppler aircraft pass + chirps)."""
+    from .synthetic import make_test_signal
+    from .audio import write_wav
+
+    y, sr = make_test_signal(duration=seconds, grid=int(grid))
+    write_wav(dst, y, sr)
+    click.echo(f"wrote {dst}")
+
+
+if __name__ == "__main__":
+    main()

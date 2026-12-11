@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+runs/
+reports/
+*.wav
+!tests/data/*.wav
+.DS_Store
+.env

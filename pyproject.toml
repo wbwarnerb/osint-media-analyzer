@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "osint-analyzier"
+version = "0.1.0"
+description = "Audio geolocation OSINT toolkit: ENF mains hum, bioacoustics, speech clues and aircraft/ADS-B correlation from video or audio."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Brian Warner" }]
+dependencies = [
+  "numpy>=1.26",
+  "scipy>=1.11",
+  "matplotlib>=3.8",
+  "httpx>=0.27",
+  "click>=8.1",
+  "fastapi>=0.110",
+  "uvicorn[standard]>=0.29",
+  "python-multipart>=0.0.9",
+  "jinja2>=3.1",
+]
+
+[project.optional-dependencies]
+speech = ["faster-whisper>=1.0"]
+birdnet = ["birdnetlib>=0.17", "librosa>=0.10", "resampy>=0.4", "tflite-runtime>=2.14; platform_system=='Linux'", "tensorflow>=2.16; platform_system=='Darwin'"]
+dev = ["pytest>=8", "pytest-timeout>=2.3"]
+all = ["osint-analyzier[speech,birdnet]"]
+
+[project.scripts]
+osint-analyzier = "osint_analyzier.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/osint_analyzier"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q -m 'not network'"
+markers = [
+  "network: tests that hit live public APIs (deselect with -m 'not network')",
+]
