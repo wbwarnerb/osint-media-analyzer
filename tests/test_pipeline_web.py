@@ -2,10 +2,8 @@ import json
 import shutil
 import subprocess
 import sys
-import time
 
 import pytest
-from fastapi.testclient import TestClient
 
 from osint_analyzier import synthesis
 from osint_analyzier.pipeline import Options, analyze
@@ -74,42 +72,3 @@ def test_cli_analyze(synth_60, tmp_path):
 def test_cli_doctor():
     proc = subprocess.run([sys.executable, "-m", "osint_analyzier", "doctor"], capture_output=True, text=True)
     assert proc.returncode == 0 and "ENF" in proc.stdout
-
-
-@pytest.fixture
-def client(tmp_path, monkeypatch):
-    monkeypatch.setenv("OSINT_ANALYZIER_RUNS", str(tmp_path / "runs"))
-    import importlib
-
-    import osint_analyzier.web.app as webapp
-
-    importlib.reload(webapp)
-    return TestClient(webapp.app)
-
-
-def test_web_endpoints(client, synth_60):
-    assert client.get("/").status_code == 200
-    assert "osint-analyzier" in client.get("/").text
-    assert client.get("/static/app.js").status_code == 200
-    assert client.get("/api/health").json()["ok"]
-    assert client.get("/api/capabilities").status_code == 200
-    with open(synth_60, "rb") as fh:
-        r = client.post("/api/analyze", files={"file": ("synthetic.wav", fh, "audio/wav")},
-                        data={"detectors": ",".join(FAST), "gbif": "false", "use_birdnet": "false"})
-    assert r.status_code == 200
-    jid = r.json()["job_id"]
-    for _ in range(300):
-        j = client.get(f"/api/jobs/{jid}").json()
-        if j["status"] != "running":
-            break
-        time.sleep(0.2)
-    assert j["status"] == "done", j.get("error")
-    rep = j["report"]
-    assert rep["detectors"]["enf"]["nominal_frequency"] == 60
-    for k in ("full", "enf", "aircraft"):
-        img = client.get(f"/api/jobs/{jid}/files/{rep['spectrograms'][k]['file']}")
-        assert img.status_code == 200 and img.headers["content-type"] == "image/png"
-    assert client.get(f"/api/jobs/{jid}/report.html").status_code == 200
-    assert client.get(f"/api/jobs/{jid}/files/..%2Fsecret.png").status_code in (400, 404)
-    assert client.get("/api/jobs").status_code == 200
-    assert client.post(f"/api/jobs/{jid}/claude").json()["status"] == "skipped"

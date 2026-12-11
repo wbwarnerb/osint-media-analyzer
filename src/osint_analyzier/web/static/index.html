@@ -3,73 +3,117 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>osint-analyzier · audio geolocation</title>
+<title>osint-analyzier · audio geolocation workstation</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <header>
-  <div class="brand"><span class="dot"></span> osint-analyzier <small>audio geolocation</small></div>
+  <div class="brand"><span class="dot"></span> osint-analyzier <small>audio geolocation workstation</small></div>
   <div id="caps" class="caps"></div>
 </header>
 
+<div class="layout">
+<aside id="sidebar">
+  <div class="row"><h3>Recent runs</h3><span class="spacer"></span><button id="refreshruns" class="btn tiny" title="Refresh">↻</button></div>
+  <button id="newrun" class="btn wide">＋ New analysis</button>
+  <div id="runs" class="runs"><p class="muted small">Loading…</p></div>
+</aside>
+
 <main>
-  <section class="card" id="upload-card">
-    <div id="drop" class="drop">
-      <input type="file" id="file" accept="video/*,audio/*,.mkv,.mov,.mp4,.wav,.mp3,.m4a,.flac,.ogg,.webm" hidden>
-      <div class="drop-inner">
-        <div class="big">Drop a video or audio file</div>
-        <div class="muted">or <a href="#" id="browse">browse</a> · mp4 / mov / mkv / webm / wav / mp3 / m4a / flac</div>
+  <section class="card" id="input-card">
+    <div class="tabs big" role="tablist">
+      <div class="tab active" data-tab="file" role="tab">⬆ Upload audio / video</div>
+      <div class="tab" data-tab="yt" role="tab">▶ YouTube URL</div>
+    </div>
+
+    <div id="pane-file" class="pane">
+      <div id="drop" class="drop" tabindex="0">
+        <input type="file" id="file" hidden
+          accept="audio/*,video/*,.wav,.mp3,.m4a,.aac,.ogg,.oga,.opus,.flac,.mp4,.mov,.webm,.mkv,.m4v,.avi,.3gp">
+        <div class="big">Drop an audio or video file here</div>
+        <div class="muted">or <a href="#" id="browse">browse</a> · .wav .mp3 .m4a .ogg .flac .mp4 .mov .webm .mkv …</div>
         <div id="filename" class="filename"></div>
       </div>
     </div>
-    <details class="opts">
-      <summary>Options</summary>
+
+    <div id="pane-yt" class="pane" hidden>
+      <label class="field">YouTube link
+        <input id="yturl" type="url" spellcheck="false" autocomplete="off"
+               placeholder="https://www.youtube.com/watch?v=…   ·   https://youtu.be/…   ·   https://www.youtube.com/shorts/…">
+      </label>
+      <div id="yturlmsg" class="small muted">The audio stream is downloaded with yt-dlp and converted with ffmpeg; the video itself is not analysed. Use the clip window below to analyse only a slice.</div>
+    </div>
+
+    <details class="opts" open>
+      <summary>Analysis options</summary>
       <div class="grid">
-        <label>Detectors
+        <div class="field">Detectors
           <div class="checks">
-            <label><input type="checkbox" name="det" value="enf" checked> ENF</label>
+            <label><input type="checkbox" name="det" value="enf" checked> ENF hum</label>
             <label><input type="checkbox" name="det" value="bioacoustics" checked> Bioacoustics</label>
             <label><input type="checkbox" name="det" value="speech" checked> Speech</label>
             <label><input type="checkbox" name="det" value="aircraft" checked> Aircraft</label>
           </div>
-        </label>
-        <label>Candidate lat <input id="lat" placeholder="e.g. 47.6062"></label>
-        <label>Candidate lon <input id="lon" placeholder="e.g. -122.3321"></label>
-        <label>Radius (km) <input id="radius" value="40"></label>
-        <label>Recorded at (ISO) <input id="recorded" placeholder="2026-06-01T14:30:00Z"></label>
-        <label>Species to range-check <input id="species" placeholder="Turdus merula, Corvus corax"></label>
-        <label>Month (1-12) <input id="month" placeholder="auto from metadata"></label>
-        <label>Whisper model
+        </div>
+        <label class="field">Clip start (s) <input id="start_s" inputmode="decimal" placeholder="0"></label>
+        <label class="field">Clip duration (s) <input id="duration_s" inputmode="decimal" placeholder="whole recording"></label>
+        <label class="field">Candidate lat (ADS-B) <input id="lat" inputmode="decimal" placeholder="47.6062"></label>
+        <label class="field">Candidate lon (ADS-B) <input id="lon" inputmode="decimal" placeholder="-122.3321"></label>
+        <label class="field">Radius (km) <input id="radius" inputmode="decimal" value="40"></label>
+        <label class="field">Recorded at (ISO, optional) <input id="recorded" placeholder="2026-06-01T14:30:00Z"></label>
+        <label class="field">Species to range-check <input id="species" placeholder="Turdus merula, Corvus corax"></label>
+        <label class="field">Whisper model
           <select id="wmodel"><option>tiny</option><option selected>base</option><option>small</option><option>medium</option><option>large-v3</option></select>
         </label>
-        <label>Language <input id="lang" placeholder="auto"></label>
-        <div class="checks">
-          <label><input type="checkbox" id="adsb"> Query ADS-B near lat/lon</label>
-          <label><input type="checkbox" id="birdnet" checked> BirdNET</label>
-          <label><input type="checkbox" id="gbif" checked> GBIF lookup</label>
-          <label><input type="checkbox" id="claude"> Claude synthesis</label>
+        <label class="field">ENF reference CSV (optional) <input type="file" id="enfref" accept=".csv,text/csv"></label>
+        <div class="field">Options
+          <div class="checks">
+            <label><input type="checkbox" id="adsb"> Query ADS-B near lat/lon</label>
+            <label><input type="checkbox" id="birdnet" checked> BirdNET</label>
+            <label><input type="checkbox" id="gbif" checked> GBIF</label>
+            <label><input type="checkbox" id="claude"> Claude synthesis</label>
+          </div>
         </div>
       </div>
     </details>
+
     <div class="row">
       <button id="go" class="primary" disabled>Analyze</button>
       <span id="status" class="muted"></span>
-      <span class="spacer"></span>
-      <select id="history"><option value="">Previous runs…</option></select>
     </div>
-    <div id="log" class="log"></div>
+    <div id="progress" class="progress" hidden><div class="bar"><i></i></div></div>
+    <div id="log" class="log" hidden></div>
   </section>
 
   <section id="results" hidden>
+    <section class="card player-card">
+      <div class="row">
+        <div><b id="runtitle"></b><div class="muted small" id="runmeta"></div></div>
+        <span class="spacer"></span>
+        <a id="htmlreport" target="_blank" rel="noopener" class="btn">Open HTML report</a>
+        <a id="jsonreport" download class="btn">Download JSON</a>
+      </div>
+      <audio id="player" controls preload="metadata"></audio>
+      <div class="small muted">Click any <span class="tslink">▶ time</span> below (aircraft passes, bird detections, transcript) to jump there and play.</div>
+    </section>
+
     <section class="card summary">
-      <div class="row"><h2>Geolocation summary</h2><span class="spacer"></span>
-        <a id="htmlreport" target="_blank" class="btn">HTML report</a>
-        <a id="jsonreport" target="_blank" class="btn">JSON</a>
-        <button id="claudebtn" class="btn">Ask Claude</button></div>
+      <h2>Geolocation summary <span class="muted small">(rule-based, offline)</span></h2>
       <div id="headline" class="headline"></div>
       <div id="hyps"></div>
       <div id="evidence"></div>
+    </section>
+
+    <section class="card" id="claudecard">
+      <div class="row"><h2>🧠 Claude synthesis</h2><span class="spacer"></span><button id="claudebtn" class="btn">Run Claude</button></div>
+      <p class="small muted">Only the structured findings are sent to Claude, never the audio.</p>
       <div id="claudeout"></div>
+    </section>
+
+    <section class="card" id="srccard" hidden>
+      <h2>▶ YouTube video metadata</h2>
+      <p class="small warnnote">Supplied by YouTube. This is <b>not</b> derived from the audio analysis — it can be wrong or misleading about where the audio was recorded.</p>
+      <div class="body"></div>
     </section>
 
     <section class="card">
@@ -78,23 +122,24 @@
         <div class="tabs" id="spectabs"></div>
       </div>
       <div class="viewer" id="viewer">
-        <div class="stage" id="stage"><img id="specimg" alt="spectrogram"><div id="overlay"></div></div>
+        <div class="stage" id="stage"><img id="specimg" alt="spectrogram" draggable="false"><div id="overlay"></div></div>
         <div class="readout" id="readout"></div>
       </div>
-      <div class="row small muted">Scroll to zoom · drag to pan · double-click to reset
+      <div class="row small muted">Scroll to zoom · drag to pan · click to seek audio · double-click to reset
         <span class="spacer"></span>
-        <button class="btn" id="zin">＋</button><button class="btn" id="zout">－</button><button class="btn" id="zreset">Reset</button>
+        <button class="btn tiny" id="zin">＋</button><button class="btn tiny" id="zout">－</button><button class="btn tiny" id="zreset">Reset</button>
       </div>
     </section>
 
     <div class="cols">
       <section class="card" id="enfcard"><h2>⚡ ENF mains hum</h2><div class="body"></div></section>
-      <section class="card" id="aircard"><h2>✈️ Aircraft & ADS-B</h2><div class="body"></div></section>
-      <section class="card" id="biocard"><h2>🐦 Bioacoustics</h2><div class="body"></div></section>
-      <section class="card" id="speechcard"><h2>🗣️ Speech & clues</h2><div class="body"></div></section>
+      <section class="card" id="aircard"><h2>✈️ Aircraft &amp; ADS-B</h2><div class="body"></div></section>
+      <section class="card" id="biocard"><h2>🐦 Bioacoustics &amp; GBIF</h2><div class="body"></div></section>
+      <section class="card" id="speechcard"><h2>🗣️ Speech transcript &amp; clues</h2><div class="body"></div></section>
     </div>
   </section>
 </main>
-<script src="/static/app.js"></script>
+</div>
+<script src="/static/app.js"><\/script>
 </body>
 </html>

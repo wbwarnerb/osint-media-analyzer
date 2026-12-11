@@ -8,7 +8,7 @@ Audio geolocation OSINT toolkit. Drop in a video or audio file and it pulls out 
 | **Aircraft + open ADS-B** | Removes stationary hum, tracks moving narrowband harmonics in 30–500 Hz, flags downward Doppler sweeps (approach → recede), and estimates closest-approach time, Δf and source speed. Optionally queries **airplanes.live** and **OpenSky** near a candidate lat/lon and ranks nearby aircraft against each pass | ✅ (network needed for ADS-B) |
 | **Bioacoustics** | **BirdNET** species detection (optional extra), a spectral bird-band fallback that always runs, and **GBIF** occurrence-by-country range lookups (cached) to see where the detected species overlap | ✅ fallback + GBIF · BirdNET is optional |
 | **Speech / accent** | Local Whisper transcription (faster-whisper or openai-whisper), detected language + probability, timestamped segments, and heuristic clue extraction (places, currencies, regional slang, phone/address/postcode patterns) | optional extra |
-| **Claude synthesis** | Sends the **structured findings only (never audio)** to Claude for ranked geolocation hypotheses. Uses `ANTHROPIC_API_KEY`, or the local `claude` CLI if you opt in with `OSINT_ALLOW_CLAUDE_CLI=1` | optional |
+| **Claude synthesis** | Sends the **structured findings only (never audio)** to Claude for ranked geolocation hypotheses. Uses `ANTHROPIC_API_KEY` if set, otherwise the local `claude` CLI (Claude Code) automatically whenever it is on `PATH` | ✅ when `claude` or an API key is available |
 
 An offline rule-based summary (for example ENF grid ∩ species range) always runs, with or without Claude.
 
@@ -31,8 +31,10 @@ osint-analyzier setup-models --whisper base      # pre-download weights once (ti
 
 uv pip install -e '.[birdnet]'                   # birdnetlib + TensorFlow (macOS) / tflite-runtime (Linux)
 
-export ANTHROPIC_API_KEY=sk-ant-...              # enables --claude / the UI toggle
-export OSINT_ALLOW_CLAUDE_CLI=1                  # alternative: use the local `claude -p` CLI (must work non-interactively)
+export ANTHROPIC_API_KEY=sk-ant-...              # optional: use the API instead of the CLI
+# no variable needed for the local `claude` CLI: it is used automatically when on PATH and no API key is set
+export OSINT_DISABLE_CLAUDE_CLI=1                # optional: ignore the CLI even if installed
+export OSINT_CLAUDE_CLI_TIMEOUT=90               # optional: seconds to wait for `claude -p` (default 90)
 export OSINT_CLAUDE_MODEL=claude-sonnet-4-5      # optional model override
 export OPENSKY_CLIENT_ID=... OPENSKY_CLIENT_SECRET=...   # optional: historical OpenSky lookups
 ```
@@ -45,6 +47,7 @@ osint-analyzier analyze video.mp4 --lat 47.45 --lon -122.31 --radius-km 30 --ads
 osint-analyzier analyze clip.mov --species "Turdus merula" --month 5                   # manual GBIF range check
 osint-analyzier analyze clip.mov --enf-reference grid_log.csv                           # ENF timestamp matching
 osint-analyzier analyze clip.mov --claude                                               # Claude hypotheses
+osint-analyzier analyze --url 'https://youtu.be/VIDEO_ID' --start 30 --duration 60   # YouTube audio (yt-dlp + ffmpeg)
 osint-analyzier analyze clip.mov --detectors enf,aircraft --offline                     # subset, no downloads
 
 osint-analyzier web --port 8765          # local web UI at http://127.0.0.1:8765
@@ -64,11 +67,20 @@ Two columns, `timestamp,frequency`. Timestamps can be ISO-8601 (`2026-06-01T12:0
 
 ## Web UI
 
-`osint-analyzier web` opens a single-page app with:
-- drag-and-drop upload and all of the CLI options
-- a zoomable, pannable high-res spectrogram viewer (full / ENF zoom / ENF track / aircraft band / bird band) with a time/frequency cursor readout and aircraft-pass markers. Click a pass to zoom to it.
-- a panel for each detector: ENF KPIs, track chart and reference-CSV upload; aircraft passes with an on-demand ADS-B query; BirdNET/GBIF with an ad-hoc species lookup; transcript and clues
-- the combined geolocation summary, an "Ask Claude" button, and HTML/JSON report links
+```bash
+osint-analyzier web --port 8765      # http://127.0.0.1:8765  (works offline: no CDN assets)
+```
+
+A dark-mode analysis workstation with:
+- **Two inputs**: *Upload audio / video* (drag-and-drop or browse: .wav .mp3 .m4a .aac .ogg .opus .flac .mp4 .mov .webm .mkv …) or *YouTube URL* (watch / youtu.be / Shorts / live links). YouTube audio is fetched with `yt-dlp` and converted with ffmpeg; the URL is strictly validated and rebuilt from the 11-character video id (no playlists, no other hosts).
+- Shared options: detectors, clip start/duration, candidate lat/lon/radius for ADS-B, recorded-at, species list, Whisper model, ENF reference CSV, Claude toggle.
+- **Live job status** (queued → downloading → analysing) with a progress log.
+- **Audio player** for the analysed audio. Every ▶ timestamp (aircraft passes, BirdNET detections, bird-band chirps, transcript segments) seeks and plays from there; clicking the spectrogram also seeks, and a playhead follows playback.
+- **Spectrogram viewer** (full / ENF zoom / ENF track / aircraft 20–500 Hz / bird band) with scroll-zoom, drag-pan and a time/frequency cursor readout.
+- Panels for the geolocation summary, **Claude synthesis** (run / re-run on any saved run), **YouTube metadata** (clearly labelled as supplied by YouTube, not derived from audio), ENF, Aircraft + ADS-B, Bioacoustics + GBIF, and Speech + clues; **Download JSON** / **Open HTML report**.
+- **Recent runs** sidebar (everything saved in `runs/`, including CLI runs).
+
+Web API (all under `/api`): `POST /analyze` (multipart file), `POST /analyze-url` (form `url`), `GET /runs`, `/runs/{id}`, `/runs/{id}/status`, `/runs/{id}/audio`, `/runs/{id}/report.html`, `/runs/{id}/files/{name}`, `POST /runs/{id}/claude`, `/capabilities`.
 
 ## How the detectors work and their limits
 

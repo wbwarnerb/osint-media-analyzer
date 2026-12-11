@@ -11,7 +11,7 @@ from typing import Callable
 
 import numpy as np
 
-from . import __version__, audio, spectrogram, synthesis
+from . import __version__, audio, spectrogram, synthesis, youtube
 from .detectors import adsb, aircraft, bioacoustics, enf, speech
 
 DETECTORS = ("enf", "bioacoustics", "speech", "aircraft")
@@ -38,6 +38,8 @@ class Options:
     claude: bool = False
     claude_model: str | None = None
     spectrograms: bool = True
+    start_s: float | None = None           # analyse only a slice of the media
+    duration_s: float | None = None
 
 
 def _run(name, fn, timings, errors):
@@ -51,17 +53,34 @@ def _run(name, fn, timings, errors):
         timings[name] = round(time.time() - t0, 3)
 
 
+def analyze_url(url: str, out_dir: str | Path, opts: Options | None = None,
+                progress: Callable[[str], None] | None = None) -> dict:
+    """Download a YouTube video's audio stream, then run the normal pipeline on it."""
+    opts = opts or Options()
+    out_dir = Path(out_dir)
+    path, meta = youtube.download_audio(url, out_dir, progress=progress)
+    meta["note"] = "Metadata supplied by YouTube. It is NOT derived from the audio analysis."
+    if opts.start_s or opts.duration_s:
+        meta["clip"] = {"start_s": opts.start_s or 0, "duration_s": opts.duration_s}
+    return analyze(path, out_dir, opts, progress=progress, source=meta)
+
+
 def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
-            progress: Callable[[str], None] | None = None) -> dict:
+            progress: Callable[[str], None] | None = None, source: dict | None = None) -> dict:
     opts = opts or Options()
     src, out_dir = Path(src), Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     say = progress or (lambda m: None)
     timings, errors = {}, {}
 
-    say("Extracting audio")
+    say("Extracting audio (ffmpeg → mono WAV)")
     meta = audio.ffprobe_metadata(src)
-    clip = audio.prepare(src, out_dir, sr=opts.sr)
+    clip = audio.prepare(src, out_dir, sr=opts.sr, start_s=opts.start_s, duration_s=opts.duration_s)
+    say("Encoding browser playback copy")
+    playback = audio.make_playback(clip.path, out_dir)
+    source = source or {"type": "file", "filename": src.name.removeprefix("input_")}
+    if source.get("type") == "file" and (opts.start_s or opts.duration_s):
+        source["clip"] = {"start_s": opts.start_s or 0, "duration_s": opts.duration_s}
     y, sr = clip.samples, clip.sr
     rec_start = opts.recording_start
     if rec_start is None and meta.get("creation_time"):
@@ -74,8 +93,11 @@ def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
     report: dict = {
         "tool": "osint-analyzier", "version": __version__,
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "input": {"file": src.name, "duration_s": round(clip.duration, 3), "sample_rate": sr,
-                  "metadata": meta, "recording_start": rec_start.isoformat() if rec_start else None},
+        "source": source,
+        "input": {"file": source.get("title") or source.get("filename") or src.name,
+                  "duration_s": round(clip.duration, 3), "sample_rate": sr,
+                  "metadata": meta, "recording_start": rec_start.isoformat() if rec_start else None,
+                  "playback": playback.name},
         "options": {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in opts.__dict__.items()},
         "detectors": {}, "spectrograms": {}, "timings": timings, "errors": errors,
     }
@@ -135,9 +157,11 @@ def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
 
 def capabilities() -> dict:
     return {
+        "yt_dlp": youtube.ytdlp_status(),
         "ffmpeg": bool(audio.ffmpeg_path()),
         "birdnet": bioacoustics.birdnet_available(),
         "speech_backend": speech.backend_available(),
         "claude_backend": synthesis.claude_backend(),
+        "claude": synthesis.claude_info(),
         "detectors": list(DETECTORS),
     }

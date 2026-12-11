@@ -54,7 +54,8 @@ def ffprobe_metadata(path: str | Path) -> dict:
     return {k: v for k, v in meta.items() if v not in (None, "")}
 
 
-def extract_audio(src: str | Path, dst_wav: str | Path, sr: int = DEFAULT_SR) -> Path:
+def extract_audio(src: str | Path, dst_wav: str | Path, sr: int = DEFAULT_SR,
+                  start_s: float | None = None, duration_s: float | None = None) -> Path:
     """Extract mono 16-bit PCM WAV from any video/audio container using ffmpeg.
 
     Falls back to direct WAV read/resample when ffmpeg is missing and the input is a WAV.
@@ -65,14 +66,22 @@ def extract_audio(src: str | Path, dst_wav: str | Path, sr: int = DEFAULT_SR) ->
     dst_wav.parent.mkdir(parents=True, exist_ok=True)
     ff = ffmpeg_path()
     if ff:
-        cmd = [ff, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
-               "-vn", "-ac", "1", "-ar", str(sr), "-acodec", "pcm_s16le", str(dst_wav)]
+        cmd = [ff, "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+        if start_s:
+            cmd += ["-ss", f"{float(start_s):.3f}"]
+        cmd += ["-i", str(src)]
+        if duration_s:
+            cmd += ["-t", f"{float(duration_s):.3f}"]
+        cmd += ["-vn", "-ac", "1", "-ar", str(sr), "-acodec", "pcm_s16le", str(dst_wav)]
         proc = subprocess.run(cmd, capture_output=True, text=True)
         if proc.returncode != 0 or not dst_wav.exists():
             raise AudioError(f"ffmpeg failed to extract audio from {src.name}: {proc.stderr.strip()[:500]}")
         return dst_wav
     if src.suffix.lower() == ".wav":
         y, in_sr = load_wav(src)
+        if start_s or duration_s:
+            a = int((start_s or 0) * in_sr)
+            y = y[a:a + int(duration_s * in_sr)] if duration_s else y[a:]
         if in_sr != sr:
             from scipy.signal import resample_poly
             from math import gcd
@@ -123,9 +132,24 @@ class AudioClip:
         return len(self.samples) / float(self.sr)
 
 
-def prepare(src: str | Path, work_dir: str | Path, sr: int = DEFAULT_SR) -> AudioClip:
+def make_playback(wav: str | Path, dst_dir: str | Path) -> Path:
+    """Browser-playable copy of the analysed audio: MP3 when ffmpeg+libmp3lame exist, else the WAV itself."""
+    wav, dst_dir = Path(wav), Path(dst_dir)
+    ff = ffmpeg_path()
+    if ff:
+        dst = dst_dir / "playback.mp3"
+        proc = subprocess.run([ff, "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(wav),
+                               "-ac", "1", "-codec:a", "libmp3lame", "-b:a", "96k", str(dst)],
+                              capture_output=True, text=True)
+        if proc.returncode == 0 and dst.exists() and dst.stat().st_size > 0:
+            return dst
+    return wav
+
+
+def prepare(src: str | Path, work_dir: str | Path, sr: int = DEFAULT_SR,
+            start_s: float | None = None, duration_s: float | None = None) -> AudioClip:
     work_dir = Path(work_dir)
-    wav = extract_audio(src, work_dir / "audio.wav", sr=sr)
+    wav = extract_audio(src, work_dir / "audio.wav", sr=sr, start_s=start_s, duration_s=duration_s)
     y, real_sr = load_wav(wav)
     if y.size == 0:
         raise AudioError("Extracted audio is empty (does the file contain an audio track?)")

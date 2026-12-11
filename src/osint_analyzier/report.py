@@ -32,6 +32,12 @@ def render_html(report: dict, out_dir: str | Path, dst: str | Path) -> Path:
     for e in s.get("evidence", []):
         parts.append(f"<li>[{e['detector']}] {html.escape(e['finding'])}</li>")
     parts.append("</ul></div>")
+    src = report.get("source") or {}
+    if src.get("type") == "youtube":
+        parts.append("<div class=card><h2>Source: YouTube metadata</h2><p class=muted>Supplied by YouTube — "
+                     "not derived from the audio analysis.</p><table>" + _kv({k: src.get(k) for k in (
+                         "title", "uploader", "upload_date", "duration", "webpage_url") if src.get(k) is not None})
+                     + "</table></div>")
     cl = report.get("claude")
     if cl and cl.get("hypotheses"):
         parts.append("<div class=card><h2>Claude synthesis</h2><ol>")

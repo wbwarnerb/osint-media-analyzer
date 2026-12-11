@@ -10,11 +10,15 @@ from pathlib import Path
 import click
 
 from . import __version__
-from .pipeline import DETECTORS, Options, analyze as run_analysis, capabilities
+from .pipeline import DETECTORS, Options, analyze as run_analysis, analyze_url, capabilities
 
 
 def _echo_summary(report: dict):
     d = report["detectors"]
+    src = report.get("source") or {}
+    if src.get("type") == "youtube":
+        click.secho(f"\nSource (YouTube metadata, not audio-derived): {src.get('title')} · {src.get('uploader')} · "
+                    f"uploaded {src.get('upload_date')} · {src.get('webpage_url')}", fg="bright_black")
     click.secho(f"\n== {report['input']['file']}  ({report['input']['duration_s']} s @ {report['input']['sample_rate']} Hz)",
                 bold=True)
     for name in ("enf", "aircraft", "adsb", "bioacoustics", "speech"):
@@ -49,7 +53,10 @@ def main():
 
 
 @main.command()
-@click.argument("media", type=click.Path(exists=True, dir_okay=False))
+@click.argument("media", required=False, type=click.Path(exists=True, dir_okay=False))
+@click.option("--url", help="YouTube link (watch / youtu.be / shorts): audio is downloaded with yt-dlp and analysed.")
+@click.option("--start", "start_s", type=float, help="Analyse from this offset (seconds).")
+@click.option("--duration", "duration_s", type=float, help="Analyse only this many seconds.")
 @click.option("--out", "out_json", type=click.Path(dir_okay=False), help="Write report JSON here.")
 @click.option("--html", "out_html", type=click.Path(dir_okay=False), help="Write standalone HTML report here.")
 @click.option("--work-dir", type=click.Path(file_okay=False), help="Where to put audio.wav + spectrogram PNGs "
@@ -74,14 +81,26 @@ def main():
 @click.option("--claude", is_flag=True, help="Send structured findings (never audio) to Claude for ranked hypotheses.")
 @click.option("--claude-model", help="Override Claude model id.")
 @click.option("--quiet", is_flag=True)
-def analyze(media, out_json, out_html, work_dir, detectors, sr, lat, lon, radius_km, adsb, adsb_time, recorded_at,
+def analyze(media, url, start_s, duration_s, out_json, out_html, work_dir, detectors, sr, lat, lon, radius_km, adsb, adsb_time, recorded_at,
             species, month, no_birdnet, no_gbif, whisper_model, language, offline, enf_reference, claude,
             claude_model, quiet):
     """Analyse a video or audio file for geolocation clues."""
-    media = Path(media)
+    if bool(media) == bool(url):
+        raise click.UsageError("Give exactly one input: a MEDIA file path or --url <YouTube link>.")
+    if url:
+        from .youtube import YouTubeError, parse_youtube_url
+
+        try:
+            vid = parse_youtube_url(url)["video_id"]
+        except YouTubeError as e:
+            raise click.ClickException(str(e))
+        stem = f"youtube-{vid}"
+    else:
+        media = Path(media)
+        stem = media.stem
     if work_dir is None:
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        work_dir = Path("runs") / f"{media.stem}-{stamp}"
+        work_dir = Path("runs") / f"{stem}-{stamp}"
     rec = datetime.fromisoformat(recorded_at.replace("Z", "+00:00")) if recorded_at else None
     if rec and rec.tzinfo is None:
         rec = rec.replace(tzinfo=timezone.utc)
@@ -89,9 +108,18 @@ def analyze(media, out_json, out_html, work_dir, detectors, sr, lat, lon, radius
                    radius_km=radius_km, adsb=adsb, adsb_time=adsb_time, recording_start=rec, species=list(species),
                    month=month, use_birdnet=not no_birdnet, gbif=not no_gbif, whisper_model=whisper_model,
                    language=language, allow_model_download=not offline, enf_reference_csv=enf_reference,
-                   claude=claude, claude_model=claude_model)
+                   claude=claude, claude_model=claude_model, start_s=start_s, duration_s=duration_s)
     progress = None if quiet else (lambda m: click.secho(f"… {m}", fg="bright_black", err=True))
-    report = run_analysis(media, work_dir, opts, progress=progress)
+    try:
+        report = analyze_url(url, work_dir, opts, progress=progress) if url else \
+            run_analysis(media, work_dir, opts, progress=progress)
+    except Exception as e:
+        from .audio import AudioError
+        from .youtube import YouTubeError
+
+        if isinstance(e, (AudioError, YouTubeError)):
+            raise click.ClickException(str(e))
+        raise
     if out_json:
         Path(out_json).write_text(json.dumps(report, indent=2, default=str))
     if out_html:
@@ -131,12 +159,18 @@ def doctor():
     ok = lambda b: click.style("ready", fg="green") if b else click.style("missing", fg="yellow")  # noqa: E731
     click.echo(f"python         {sys.version.split()[0]}")
     click.echo(f"ffmpeg         {ok(caps['ffmpeg'])}  {shutil.which('ffmpeg') or 'brew install ffmpeg'}")
+    from .youtube import ytdlp_status
+
+    yt = ytdlp_status()
+    click.echo(f"yt-dlp         {ok(yt['installed'])}  {('v' + yt['version']) if yt['installed'] else 'uv pip install yt-dlp'}")
     click.echo(f"ENF            {ok(True)}")
     click.echo(f"Aircraft/ADS-B {ok(True)}  (network needed for ADS-B)")
     click.echo(f"GBIF lookup    {ok(True)}  (network)")
     bn_hint = "" if caps["birdnet"] else "uv pip install -e '.[birdnet]'"
     sp_hint = caps["speech_backend"] or "uv pip install -e '.[speech]'"
-    cl_hint = caps["claude_backend"] or "export ANTHROPIC_API_KEY=..."
+    cl = caps["claude"]
+    cl_hint = (("via ANTHROPIC_API_KEY" if cl["backend"] == "api" else f"via claude CLI ({cl['detail']})")
+               if cl["ready"] else "install the claude CLI or: export ANTHROPIC_API_KEY=...")
     click.echo(f"BirdNET        {ok(caps['birdnet'])}  {bn_hint}")
     click.echo(f"Whisper        {ok(caps['speech_backend'])}  {sp_hint}")
     click.echo(f"Claude         {ok(caps['claude_backend'])}  {cl_hint}")

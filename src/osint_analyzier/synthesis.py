@@ -2,7 +2,8 @@
 
 * `heuristic_summary` always runs (offline, rule-based).
 * `claude_synthesis` (optional) sends the *structured findings only* — never raw audio — to Claude.
-  Backends: Anthropic API (ANTHROPIC_API_KEY) or the local `claude` CLI (Claude Code) as a fallback.
+  Backends: Anthropic API (ANTHROPIC_API_KEY), else the local `claude` CLI (Claude Code) when it is on PATH
+  (always run with stdin closed, otherwise it hangs).
 """
 from __future__ import annotations
 
@@ -114,21 +115,65 @@ def _parse_json(text: str) -> dict:
         return {"raw": text}
 
 
+CLAUDE_CLI_TIMEOUT = int(os.getenv("OSINT_CLAUDE_CLI_TIMEOUT", "90"))
+CLAUDE_API_TIMEOUT = 180
+
+
+def claude_cli_path() -> str | None:
+    """Path of the local Claude Code CLI, or None (set OSINT_DISABLE_CLAUDE_CLI=1 to ignore it)."""
+    if os.getenv("OSINT_DISABLE_CLAUDE_CLI", "0") == "1":
+        return None
+    return shutil.which("claude")
+
+
 def claude_backend() -> str | None:
+    """'api' when ANTHROPIC_API_KEY is set, else 'cli' when the claude CLI is on PATH, else None."""
     if os.getenv("ANTHROPIC_API_KEY"):
         return "api"
-    # The Claude Code CLI fallback is opt-in: in some shells it waits on auth and never answers.
-    if shutil.which("claude") and os.getenv("OSINT_ALLOW_CLAUDE_CLI", "0") == "1":
+    if claude_cli_path():
         return "cli"
     return None
 
 
-def claude_synthesis(report: dict, model: str | None = None, backend: str | None = None, timeout=180) -> dict:
+def claude_info() -> dict:
+    b = claude_backend()
+    return {"backend": b, "ready": b is not None,
+            "detail": ("ANTHROPIC_API_KEY" if b == "api" else claude_cli_path() if b == "cli" else None)}
+
+
+def run_claude_cli(prompt: str, model: str | None = None, timeout: float | None = None) -> str:
+    """Run `claude -p <prompt>` non-interactively and return its stdout.
+
+    stdin MUST be closed (DEVNULL): with an inherited/open stdin the CLI waits for piped input and hangs.
+    """
+    exe = claude_cli_path()
+    if not exe:
+        raise RuntimeError("claude CLI not found on PATH")
+    cmd = [exe, "-p", prompt, "--output-format", "text"]
+    if model:
+        cmd += ["--model", model]
+    timeout = timeout or CLAUDE_CLI_TIMEOUT
+    try:
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"claude CLI did not answer within {timeout:.0f}s "
+                           "(try `claude -p hi < /dev/null` in a terminal, or set ANTHROPIC_API_KEY)") from None
+    except OSError as e:
+        raise RuntimeError(f"could not run claude CLI: {e}") from e
+    if proc.returncode != 0:
+        raise RuntimeError(f"claude CLI failed (exit {proc.returncode}): "
+                           f"{(proc.stderr or proc.stdout).strip()[:400]}")
+    if not proc.stdout.strip():
+        raise RuntimeError("claude CLI returned an empty answer")
+    return proc.stdout
+
+
+def claude_synthesis(report: dict, model: str | None = None, backend: str | None = None, timeout=None) -> dict:
     backend = backend or claude_backend()
     payload = PROMPT + json.dumps(_slim(report), indent=1)
     if backend == "api":
         key = os.environ["ANTHROPIC_API_KEY"]
-        r = httpx.post("https://api.anthropic.com/v1/messages", timeout=timeout,
+        r = httpx.post("https://api.anthropic.com/v1/messages", timeout=timeout or CLAUDE_API_TIMEOUT,
                        headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
                        json={"model": model or DEFAULT_MODEL, "max_tokens": 2000,
                              "messages": [{"role": "user", "content": payload}]})
@@ -136,16 +181,7 @@ def claude_synthesis(report: dict, model: str | None = None, backend: str | None
         text = "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
         return {"status": "ok", "backend": "anthropic-api", "model": model or DEFAULT_MODEL, **_parse_json(text)}
     if backend == "cli":
-        exe = shutil.which("claude")
-        cmd = [exe, "-p", "--output-format", "text", "--max-turns", "1"]
-        if model:
-            cmd += ["--model", model]
-        try:
-            proc = subprocess.run(cmd, input=payload, capture_output=True, text=True, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(f"claude CLI did not answer within {timeout}s (check `claude -p 'hi'` works "
-                               "non-interactively, or set ANTHROPIC_API_KEY instead)") from None
-        if proc.returncode != 0:
-            raise RuntimeError(f"claude CLI failed: {proc.stderr.strip()[:400]}")
-        return {"status": "ok", "backend": "claude-cli", **_parse_json(proc.stdout)}
-    return {"status": "skipped", "reason": "Set ANTHROPIC_API_KEY (or OSINT_ALLOW_CLAUDE_CLI=1 to use the local `claude` CLI) to enable Claude synthesis."}
+        text = run_claude_cli(payload, model=model, timeout=timeout)
+        return {"status": "ok", "backend": "claude-cli", **_parse_json(text)}
+    return {"status": "skipped",
+            "reason": "No Claude backend: install the `claude` CLI or set ANTHROPIC_API_KEY."}
