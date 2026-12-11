@@ -158,7 +158,13 @@ def transcribe(wav_path, model_size="base", language=None, allow_download=True) 
         model = WhisperModel(model_size, device="auto", compute_type="int8",
                              local_files_only=not allow_download,
                              download_root=os.getenv("OSINT_WHISPER_DIR"))
-        segs, info = model.transcribe(str(wav_path), language=language, vad_filter=True, beam_size=5)
+        # Decode ourselves (16 kHz float32) instead of letting faster-whisper use PyAV: avoids PyAV
+        # version incompatibilities and works with any WAV we produced.
+        from ..audio import decimate_to, load_wav
+
+        y, sr = load_wav(wav_path)
+        y, _ = decimate_to(y, sr, 16000)
+        segs, info = model.transcribe(y, language=language, vad_filter=True, beam_size=5)
         segments = [{"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip()} for s in segs]
         return {"backend": backend, "model": model_size, "language": info.language,
                 "language_probability": round(float(info.language_probability), 4), "segments": segments}

@@ -61,7 +61,7 @@ def _link_tracks(peaks_per_frame, times, max_gap=3, rel_jump=0.04, abs_jump=3.0)
     return done + active
 
 
-def detect_passes(y, sr, min_duration=3.0, prominence_db=8.0, max_peaks=6, min_rel_drop=0.03) -> dict:
+def detect_passes(y, sr, min_duration=4.0, prominence_db=8.0, max_peaks=6, min_rel_drop=0.06) -> dict:
     f, t, db = _spectrogram(y, sr)
     if db.shape[1] < 8:
         return {"status": "ok", "events": [], "tracks": [], "broadband_events": [],
