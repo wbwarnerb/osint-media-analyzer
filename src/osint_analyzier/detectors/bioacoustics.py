@@ -134,15 +134,40 @@ def analyze(y, sr, wav_path, lat=None, lon=None, date=None, species=None, month=
             out["gbif"] = gbif.lookup_many(names, month=month, weights=weights)
         except Exception as e:
             out["gbif"] = {"error": str(e)}
-    if out["gbif"] and out["gbif"].get("combined_countries"):
-        top = ", ".join(c["country"] for c in out["gbif"]["combined_countries"][:6])
-        out["interpretation"] = f"Species occurrence (GBIF) overlaps most in: {top}."
-    elif out["fallback"].get("likely_birdsong"):
-        out["interpretation"] = ("Bird-like tonal activity detected (fallback detector). Install BirdNET or pass "
-                                 "--species to identify species and run GBIF range lookups.")
-    else:
-        out["interpretation"] = "No strong bird activity detected."
+    out["interpretation"] = _interpretation(out, names, gbif_lookup)
     return out
+
+
+def _interpretation(out: dict, names: list[str], gbif_lookup: bool) -> str:
+    bn = out["birdnet"]
+    bn_species = bn.get("species") or []
+    gb = out["gbif"] or {}
+    if gb.get("combined_countries"):
+        top = ", ".join(c["country"] for c in gb["combined_countries"][:6])
+        return f"Species occurrence (GBIF) overlaps most in: {top}."
+    if names:
+        heard = ", ".join(s["common_name"] or s["scientific_name"] for s in bn_species[:5]) or ", ".join(names[:5])
+        if not gbif_lookup:
+            why = "GBIF range lookup was off for this run (turn on GBIF to map where these species occur)."
+        elif gb.get("error"):
+            why = f"GBIF range lookup failed: {gb['error']}"
+        else:
+            why = "GBIF returned no range data for them."
+        return f"Species identified: {heard}. {why}"
+    birdsong = out["fallback"].get("likely_birdsong")
+    status = bn.get("status")
+    if status == "ok":
+        return ("BirdNET found no species above the confidence threshold, though there is bird-like tonal "
+                "activity; pass --species if you can identify it by ear." if birdsong
+                else "BirdNET found no species; no strong bird activity detected.")
+    if status == "error":
+        return f"BirdNET failed ({bn.get('error')}); the fallback detector " + (
+            "found bird-like tonal activity." if birdsong else "found no strong bird activity.")
+    if birdsong:
+        hint = ("Install BirdNET" if status == "not_installed" else "Turn on BirdNET")
+        return (f"Bird-like tonal activity detected (fallback detector). {hint} or pass --species "
+                "to identify species and run GBIF range lookups.")
+    return "No strong bird activity detected."
 
 
 def review(bio: dict, dismissed: list[int], month: int | None = None, gbif_lookup: bool = True) -> dict:

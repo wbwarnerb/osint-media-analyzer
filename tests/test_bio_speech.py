@@ -73,3 +73,22 @@ def test_speech_graceful_when_missing(monkeypatch, synth_60):
     monkeypatch.setattr(speech, "backend_available", lambda: None)
     r = speech.analyze(synth_60)
     assert r["status"] == "not_installed" and "install_hint" in r
+
+
+def test_interpretation_reflects_birdnet_state():
+    from osint_analyzier.detectors.bioacoustics import _interpretation
+    chiff = {"scientific_name": "Phylloscopus collybita", "common_name": "Common Chiffchaff", "max_confidence": 0.78}
+    song = {"likely_birdsong": True}
+    # BirdNET found a species but GBIF was off: no install hint.
+    out = {"birdnet": {"status": "ok", "species": [chiff]}, "gbif": None, "fallback": song}
+    msg = _interpretation(out, ["Phylloscopus collybita"], gbif_lookup=False)
+    assert "Common Chiffchaff" in msg and "GBIF" in msg and "Install" not in msg
+    # BirdNET ran, nothing found, but bird-like activity: no install hint.
+    out = {"birdnet": {"status": "ok", "species": []}, "gbif": None, "fallback": song}
+    msg = _interpretation(out, [], gbif_lookup=True)
+    assert "BirdNET found no species" in msg and "Install" not in msg
+    # Only when BirdNET really is missing.
+    out = {"birdnet": {"status": "not_installed"}, "gbif": None, "fallback": song}
+    assert "Install BirdNET" in _interpretation(out, [], gbif_lookup=True)
+    out = {"birdnet": {"status": "disabled"}, "gbif": None, "fallback": song}
+    assert "Turn on BirdNET" in _interpretation(out, [], gbif_lookup=True)
