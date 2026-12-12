@@ -1,6 +1,18 @@
 # osint-analyzier
 
-Audio geolocation OSINT toolkit. Drop in a video or audio file and it pulls out audio clues about where (and sometimes when) it was recorded:
+Audio and visual geolocation OSINT toolkit. Drop in a video, an audio file, screengrabs, or a YouTube or Instagram link, and it pulls out clues about where (and sometimes when) it was recorded. It runs as a local web app or from the command line.
+
+![The osint-analyzier web app: an Instagram reel analysed, with the audio player, recent runs, and twelve video frames grabbed for visual geolocation](docs/web-ui.webp)
+
+*The web app after analysing an Instagram reel: recent runs on the left, the audio player with clickable timestamps, and video frames grabbed once per second for the visual geolocation step. Each run can be exported as a self-contained report (Open report / PDF / HTML / JSON). See [samples/](samples/) for example reports.*
+
+**Quick start** (after [installing](#install)):
+
+```bash
+osint-analyzier web            # opens http://127.0.0.1:8765 in your browser
+```
+
+## What it looks for
 
 | Detector | What it does | Ready out of the box? |
 |---|---|---|
@@ -17,7 +29,8 @@ An offline rule-based summary (for example ENF grid ∩ species range) always ru
 ## Install
 
 ```bash
-cd ~/dev/osint-analyzier
+git clone https://github.com/wbwarnerb/osint-media-analyzer.git
+cd osint-media-analyzer
 uv venv --python 3.12 .venv && source .venv/bin/activate
 uv pip install -e '.[dev]'          # core + tests
 osint-analyzier doctor              # shows which detectors are ready
@@ -68,19 +81,40 @@ Each run writes `audio.wav`, `report.json`, and spectrogram PNGs to `runs/<name>
 
 Two columns, `timestamp,frequency`. Timestamps can be ISO-8601 (`2026-06-01T12:00:00Z`) or seconds. Public grid-frequency logs include national grid operators, UK National Grid ESO historic frequency data, and the FNET/GridEye data from the University of Tennessee. Resample to 1 Hz for best results.
 
-## Web UI
+## Web app
+
+The web app is the easiest way to use the toolkit. It runs entirely on your machine and serves its own assets, so it works offline (only YouTube/Instagram downloads, ADS-B, GBIF, OpenStreetMap and Claude need the network).
+
+### Run it
 
 ```bash
-osint-analyzier web --port 8765      # http://127.0.0.1:8765  (works offline: no CDN assets)
+cd osint-media-analyzer                # the folder you cloned into
+source .venv/bin/activate              # or prefix the commands below with `uv run`
+osint-analyzier web                    # http://127.0.0.1:8765, opens your browser
 ```
 
-A dark-mode analysis workstation with:
-- **Two inputs**: *Upload audio / video* (drag-and-drop or browse: .wav .mp3 .m4a .aac .ogg .opus .flac .mp4 .mov .webm .mkv …) or *YouTube URL* (watch / youtu.be / Shorts / live links). YouTube audio is fetched with `yt-dlp` and converted with ffmpeg; the URL is strictly validated and rebuilt from the 11-character video id (no playlists, no other hosts).
-- Shared options: detectors, clip start/duration, candidate lat/lon/radius for ADS-B, recorded-at, species list, Whisper model, ENF reference CSV, Claude toggle.
-- **Live job status** (queued → downloading → analysing) with a progress log.
-- **Audio player** for the analysed audio. Every ▶ timestamp (aircraft passes, BirdNET detections, bird-band chirps, transcript segments) seeks and plays from there; clicking the spectrogram also seeks, and a playhead follows playback.
-- **Spectrogram viewer** (full / ENF zoom / ENF track / aircraft 20–500 Hz / bird band) with scroll-zoom, drag-pan and a time/frequency cursor readout.
-- Panels for the geolocation summary, **Claude synthesis** (run / re-run on any saved run), **YouTube metadata** (clearly labelled as supplied by YouTube, not derived from audio), ENF, Aircraft + ADS-B, Bioacoustics + GBIF, and Speech + clues; **📄 Open report** / **⬇ PDF** / **⬇ HTML** / **⬇ JSON**.
+| Option | Default | What it does |
+|---|---|---|
+| `--port` | `8765` | Port to listen on. Pick another if 8765 is taken, e.g. `osint-analyzier web --port 8766` |
+| `--host` | `127.0.0.1` | Address to bind. The default keeps the app reachable only from this computer. Use `0.0.0.0` only on a network you trust: there is no login |
+| `--open / --no-open` | `--open` | Open the browser automatically |
+
+Stop it with **Ctrl+C**. Runs are saved to `./runs/` (set `OSINT_ANALYZIER_RUNS` to use another folder), so they are still there next time you start the app.
+
+### Using it
+
+1. **Pick an input** from the three tabs:
+   - **⬆ Upload audio / video**: drag and drop or browse (.wav .mp3 .m4a .aac .ogg .opus .flac .mp4 .mov .webm .mkv …).
+   - **▶ Video link**: a YouTube link (watch, youtu.be, Shorts, live) or an Instagram post or reel (see [Instagram links](#instagram-links)). Links are strictly validated and rebuilt from the video id, so playlists and other sites are refused.
+   - **🖼 Screengrabs**: images only, for a run that is purely visual geolocation.
+2. **Set options** if you need them: which detectors to run, clip start and duration, a candidate lat/lon/radius for ADS-B, the recording time, a species list, the Whisper model, an ENF reference CSV, and whether to ask Claude.
+3. **Watch it run**: the job moves through queued → downloading → analysing, with a live progress log.
+4. **Read the results** in two tabs:
+   - **🔊 Audio**: an audio player where every ▶ timestamp (aircraft passes, bird detections, transcript lines) jumps there and plays. The spectrogram viewer (full band, ENF zoom, ENF track, aircraft 20–500 Hz, bird band) has scroll-zoom, drag-pan and a time/frequency readout, and clicking it also seeks. Panels cover the geolocation summary, Claude synthesis, ENF, aircraft + ADS-B, bioacoustics + GBIF, speech with translation, sirens and phone tones, and the YouTube or Instagram metadata (labelled as poster-supplied, not derived from the analysis).
+   - **🖼 Visuals**: add screengrabs or **Grab frames** from the run's video, at chosen times (e.g. `27 28 29`), every N seconds, or on scene changes. **Analyse** reads EXIF, runs OCR, asks Claude for clues and searches OpenStreetMap for places where the visible businesses sit together, with Street View and Mapillary links to check them. People in images are never identified.
+5. **Share it**: **📄 Open report**, **⬇ PDF**, **⬇ HTML** or **⬇ JSON** (see [Shareable report](#shareable-report)).
+
+The **Recent runs** sidebar lists everything in `runs/`, including runs made with the CLI, with badges for the source (Instagram, YouTube), the ENF result and the number of images. Click one to reopen it, or re-run Claude on it.
 
 ### Instagram links
 
@@ -103,7 +137,8 @@ Either way, the requests are made as your account. Images are only fetched from 
 ### Shareable report
 
 The report is a single self-contained HTML file: spectrograms, the ENF track and every screengrab or video frame are embedded, so it can be emailed or attached as one file. It opens with a bottom-line summary and headline tiles, then the ranked hypotheses, Claude synthesis, visual geolocation (images, clues, OSM candidates with Street View/Mapillary links), speech, wildlife, tones/sirens, aircraft, ENF, the full spectrogram and the source, with the transcript (plus English translation) and methods in appendices. Large spectrograms are re-encoded as JPEG to keep the file to a few MB. PDF export prints the same page with a local headless Chrome, Chromium or Edge using a throwaway profile; set `OSINT_CHROME` to choose the browser. Without one, use the report's **Print / Save as PDF** button.
-- **Recent runs** sidebar (everything saved in `runs/`, including CLI runs).
+
+### Web API
 
 Web API (all under `/api`): `POST /analyze` (multipart file), `POST /analyze-url` (form `url`), `GET /runs`, `/runs/{id}`, `/runs/{id}/status`, `/runs/{id}/audio`, `/runs/{id}/report.html` (`?download=1` to save), `/runs/{id}/report.pdf`, `/runs/{id}/files/{name}`, `POST /runs/{id}/claude`, `/capabilities`.
 
