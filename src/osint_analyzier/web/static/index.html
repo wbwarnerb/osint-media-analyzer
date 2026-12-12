@@ -23,7 +23,7 @@
   <section class="card" id="input-card">
     <div class="tabs big" role="tablist">
       <div class="tab active" data-tab="file" role="tab">⬆ Upload audio / video</div>
-      <div class="tab" data-tab="yt" role="tab">▶ YouTube URL</div>
+      <div class="tab" data-tab="yt" role="tab">▶ Video link</div>
       <div class="tab" data-tab="img" role="tab">🖼 Screengrabs</div>
     </div>
 
@@ -47,11 +47,13 @@
     </div>
 
     <div id="pane-yt" class="pane" hidden>
-      <label class="field">YouTube link
+      <label class="field">YouTube or Instagram link
         <input id="yturl" type="url" spellcheck="false" autocomplete="off"
-               placeholder="https://www.youtube.com/watch?v=…   ·   https://youtu.be/…   ·   https://www.youtube.com/shorts/…">
+               placeholder="https://www.youtube.com/watch?v=…   ·   https://youtu.be/…   ·   https://www.instagram.com/reel/…   ·   https://www.instagram.com/p/…">
       </label>
-      <div id="yturlmsg" class="small muted">The audio stream is downloaded with yt-dlp and converted with ffmpeg; the video itself is not analysed. Use the clip window below to analyse only a slice.</div>
+      <div id="yturlmsg" class="small muted">Downloaded with yt-dlp. YouTube: the audio stream is analysed (the video is fetched later only if you grab frames).
+        Instagram: a reel's audio is analysed and its video kept for frame grabs; photos and carousel images go straight to the Visuals tab.
+        Posts that need a login only work if you start the app with your own Instagram session (see README). Use the clip window below to analyse only a slice.</div>
     </div>
 
     <details class="opts" open>

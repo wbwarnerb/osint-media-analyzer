@@ -57,7 +57,7 @@ def wait_done(client, rid, timeout=120):
 
 def test_index_and_static_are_offline(client):
     html = client.get("/").text
-    assert "YouTube URL" in html and "Upload audio / video" in html
+    assert "Video link" in html and "Instagram" in html and "Upload audio / video" in html
     import re
 
     # no external CDN references at all in the shipped UI

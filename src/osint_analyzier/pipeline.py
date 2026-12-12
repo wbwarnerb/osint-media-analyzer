@@ -65,6 +65,57 @@ def analyze_url(url: str, out_dir: str | Path, opts: Options | None = None,
     return analyze(path, out_dir, opts, progress=progress, source=meta)
 
 
+def media_only_report(source: dict, label: str, note: str | None = None) -> dict:
+    """Skeleton report for a run with no analysable audio (images, or a silent video)."""
+    rep = {"tool": "osint-analyzier", "version": __version__,
+           "generated_at": datetime.now(timezone.utc).isoformat(), "source": source,
+           "input": {"file": label, "duration_s": None, "sample_rate": None, "metadata": {}, "playback": None},
+           "options": {}, "detectors": {}, "spectrograms": {}, "timings": {}, "errors": {}}
+    if note:
+        rep["errors"]["audio"] = note
+    return rep
+
+
+def analyze_instagram(url: str, out_dir: str | Path, opts: Options | None = None,
+                      progress: Callable[[str], None] | None = None) -> dict:
+    """Fetch an Instagram post. A video goes through the normal audio pipeline; photos (and carousel stills)
+    are added to Visuals. A post with only photos becomes an images-only run."""
+    from . import instagram, visuals
+
+    opts = opts or Options()
+    out_dir = Path(out_dir)
+    say = progress or (lambda m: None)
+    got = instagram.fetch(url, out_dir, progress=say)
+    meta = got["meta"]
+    if got["video"] is not None:
+        if opts.start_s or opts.duration_s:
+            meta["clip"] = {"start_s": opts.start_s or 0, "duration_s": opts.duration_s}
+        try:
+            report = analyze(got["video"], out_dir, opts, progress=say, source=meta)
+        except audio.AudioError as e:
+            say("The video has no usable audio track; keeping it for frame grabs")
+            why = "it has no audio track" if "does not contain any stream" in str(e) or "empty" in str(e) else str(e)[:160]
+            report = media_only_report(meta, meta.get("title") or "Instagram video",
+                                       f"The Instagram video could not be analysed for sound: {why}. "
+                                       "Use Grab frames in the Visuals tab to geolocate it visually.")
+    else:
+        report = media_only_report(meta, meta.get("title") or "Instagram photos")
+    for n, p in enumerate(got["images"], 1):
+        try:
+            visuals.add_image(out_dir, report, p, f"Instagram image {n}", source="instagram")
+        except Exception as e:  # a broken still shouldn't sink the run
+            say(f"Instagram image {n} could not be read: {type(e).__name__}")
+    import shutil
+
+    shutil.rmtree(out_dir / "_ig_images", ignore_errors=True)
+    if got["images"] or not report.get("summary"):
+        report.setdefault("visuals", {}).setdefault("images", [])
+        report["summary"] = synthesis.heuristic_summary(report)
+    (out_dir / "report.json").write_text(json.dumps(report, indent=2, default=str))
+    say("Done")
+    return report
+
+
 def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
             progress: Callable[[str], None] | None = None, source: dict | None = None) -> dict:
     opts = opts or Options()
@@ -161,6 +212,7 @@ def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
 def capabilities() -> dict:
     return {
         "yt_dlp": youtube.ytdlp_status(),
+        "instagram_cookies": __import__("osint_analyzier.instagram", fromlist=["x"]).cookies_mode(),
         "ffmpeg": bool(audio.ffmpeg_path()),
         "birdnet": bioacoustics.birdnet_available(),
         "speech_backend": speech.backend_available(),

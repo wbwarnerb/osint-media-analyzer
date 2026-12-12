@@ -9,4 +9,3 @@ reports/
 !tests/data/*.wav
 .DS_Store
 .env
-samples/

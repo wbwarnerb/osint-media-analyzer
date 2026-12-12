@@ -64,7 +64,7 @@ button:disabled,.btn.disabled{opacity:.45;cursor:not-allowed}
 table{width:100%;border-collapse:collapse;font-size:12.5px}th,td{text-align:left;padding:.3rem .4rem;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:500}
 tr.click{cursor:pointer}tr.click:hover{background:#1a2130}
 .badge{font-size:11px;padding:.1rem .45rem;border-radius:99px;background:#1b2230;border:1px solid var(--line)}
-.badge.ok{color:var(--ok)}.badge.warn{color:var(--warn)}.badge.bad{color:var(--bad)}.badge.yt{color:#ff7a7a}.badge.file{color:var(--acc)}
+.badge.ok{color:var(--ok)}.badge.warn{color:var(--warn)}.badge.bad{color:var(--bad)}.badge.yt{color:#ff7a7a}.badge.ig{color:#e879c7}.badge.file{color:var(--acc)}
 .kpi{display:flex;gap:.7rem;flex-wrap:wrap;margin:.4rem 0 .8rem}.kpi div{background:var(--card2);border:1px solid var(--line);border-radius:8px;padding:.4rem .8rem}
 .kpi b{display:block;font-size:17px}.kpi small{color:var(--muted)}
 canvas{width:100%;height:160px;background:#0e121a;border-radius:8px}

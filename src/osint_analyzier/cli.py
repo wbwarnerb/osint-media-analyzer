@@ -54,7 +54,7 @@ def main():
 
 @main.command()
 @click.argument("media", required=False, type=click.Path(exists=True, dir_okay=False))
-@click.option("--url", help="YouTube link (watch / youtu.be / shorts): audio is downloaded with yt-dlp and analysed.")
+@click.option("--url", help="YouTube link (watch / youtu.be / shorts) or Instagram post/reel link: downloaded with yt-dlp and analysed.")
 @click.option("--start", "start_s", type=float, help="Analyse from this offset (seconds).")
 @click.option("--duration", "duration_s", type=float, help="Analyse only this many seconds.")
 @click.option("--out", "out_json", type=click.Path(dir_okay=False), help="Write report JSON here.")
@@ -87,15 +87,16 @@ def analyze(media, url, start_s, duration_s, out_json, out_html, out_pdf, work_d
             claude_model, quiet):
     """Analyse a video or audio file for geolocation clues."""
     if bool(media) == bool(url):
-        raise click.UsageError("Give exactly one input: a MEDIA file path or --url <YouTube link>.")
+        raise click.UsageError("Give exactly one input: a MEDIA file path or --url <YouTube or Instagram link>.")
     if url:
+        from .instagram import is_instagram_url, parse_instagram_url
         from .youtube import YouTubeError, parse_youtube_url
 
         try:
-            vid = parse_youtube_url(url)["video_id"]
+            vid = ("ig-" + parse_instagram_url(url)["shortcode"]) if is_instagram_url(url) else parse_youtube_url(url)["video_id"]
         except YouTubeError as e:
             raise click.ClickException(str(e))
-        stem = f"youtube-{vid}"
+        stem = vid if vid.startswith("ig-") else f"youtube-{vid}"
     else:
         media = Path(media)
         stem = media.stem
@@ -112,7 +113,10 @@ def analyze(media, url, start_s, duration_s, out_json, out_html, out_pdf, work_d
                    claude=claude, claude_model=claude_model, start_s=start_s, duration_s=duration_s)
     progress = None if quiet else (lambda m: click.secho(f"… {m}", fg="bright_black", err=True))
     try:
-        report = analyze_url(url, work_dir, opts, progress=progress) if url else \
+        from .instagram import is_instagram_url
+        from .pipeline import analyze_instagram
+
+        report = (analyze_instagram if is_instagram_url(url) else analyze_url)(url, work_dir, opts, progress=progress) if url else \
             run_analysis(media, work_dir, opts, progress=progress)
     except Exception as e:
         from .audio import AudioError

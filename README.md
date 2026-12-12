@@ -82,6 +82,24 @@ A dark-mode analysis workstation with:
 - **Spectrogram viewer** (full / ENF zoom / ENF track / aircraft 20–500 Hz / bird band) with scroll-zoom, drag-pan and a time/frequency cursor readout.
 - Panels for the geolocation summary, **Claude synthesis** (run / re-run on any saved run), **YouTube metadata** (clearly labelled as supplied by YouTube, not derived from audio), ENF, Aircraft + ADS-B, Bioacoustics + GBIF, and Speech + clues; **📄 Open report** / **⬇ PDF** / **⬇ HTML** / **⬇ JSON**.
 
+### Instagram links
+
+The **▶ Video link** tab (and `analyze --url`) also takes a single Instagram post or reel: `instagram.com/reel/…`, `/p/…` or `/tv/…`. Profiles and stories aren't supported.
+
+- **Reel or video post:** the video is downloaded with its audio and goes through every audio detector. The file is kept, so **Grab frames** in Visuals works without another download.
+- **Photo or carousel post:** the images, up to 20, are added straight to Visuals as an images-only run. In a mixed carousel, the first video is analysed and the photos go to Visuals.
+- **Video with no sound track:** it becomes a frames-only run, and the report says why.
+- The caption, account and date are shown as poster-supplied metadata. Treat them as claims, not findings.
+
+Downloads are **anonymous by default**, which works for many public posts. Instagram often asks for a login, especially after several anonymous requests. To use your own Instagram session, opt in when you start the app:
+
+```bash
+OSINT_INSTAGRAM_COOKIES_FROM_BROWSER=chrome uv run osint-analyzier web --open     # read the cookies from Chrome
+OSINT_INSTAGRAM_COOKIES=~/insta-cookies.txt uv run osint-analyzier web --open    # or use a Netscape cookies.txt file
+```
+
+Either way, the requests are made as your account. Images are only fetched from Instagram's own CDN hosts.
+
 ### Shareable report
 
 The report is a single self-contained HTML file: spectrograms, the ENF track and every screengrab or video frame are embedded, so it can be emailed or attached as one file. It opens with a bottom-line summary and headline tiles, then the ranked hypotheses, Claude synthesis, visual geolocation (images, clues, OSM candidates with Street View/Mapillary links), speech, wildlife, tones/sirens, aircraft, ENF, the full spectrogram and the source, with the transcript (plus English translation) and methods in appendices. Large spectrograms are re-encoded as JPEG to keep the file to a few MB. PDF export prints the same page with a local headless Chrome, Chromium or Edge using a throwaway profile; set `OSINT_CHROME` to choose the browser. Without one, use the report's **Print / Save as PDF** button.
@@ -116,6 +134,7 @@ src/osint_analyzier/
   synthetic.py        synthetic test signals
   pipeline.py         orchestration -> report.json
   synthesis.py        rule-based summary + optional Claude synthesis
+  instagram.py        Instagram post/reel ingestion (yt-dlp, opt-in cookies)
   report.py           shareable HTML report + PDF via headless Chrome
   cli.py              click CLI
   detectors/

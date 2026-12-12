@@ -45,7 +45,8 @@ async function loadCaps() {
 
 // ---------------------------------------------------------------- input panel
 const ytRe = /^https?:\/\/((www|m|music)\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be)\//i;
-function ytValid() { const v = $("#yturl").value.trim(); return ytRe.test(v); }
+const igRe = /^https?:\/\/((www|m)\.)?(instagram\.com|instagr\.am)\/([^/?#]+\/)?(p|reels?|tv)\/[A-Za-z0-9_-]{5,}/i;
+function ytValid() { const v = $("#yturl").value.trim(); return ytRe.test(v) || igRe.test(v); }
 let IMGS = [];
 function updateGo() { $("#go").disabled = TAB === "file" ? !FILE : TAB === "img" ? !IMGS.length : !ytValid(); }
 function setTab(t) {
@@ -77,7 +78,7 @@ $("#yturl").addEventListener("input", () => {
   const v = $("#yturl").value.trim();
   $("#yturl").classList.toggle("bad", !!v && !ytValid());
   $("#yturlmsg").classList.toggle("err", !!v && !ytValid());
-  if (v && !ytValid()) $("#yturlmsg").textContent = "That doesn't look like a YouTube link (youtube.com/watch?v=…, youtu.be/…, /shorts/…).";
+  if (v && !ytValid()) $("#yturlmsg").textContent = "That doesn't look like a YouTube video or an Instagram post/reel link (youtube.com/watch?v=…, youtu.be/…, instagram.com/reel/…, instagram.com/p/…).";
   updateGo();
 });
 
@@ -163,7 +164,7 @@ async function loadRuns() {
     $("#runs").innerHTML = runs.length ? runs.map((r) => {
       const when = r.mtime ? new Date(r.mtime * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
       const st = r.status ? `<span class="badge ${r.status === "error" ? "bad" : "warn"}">${esc(r.status)}</span>` : "";
-      const src = r.source_type === "youtube" ? '<span class="badge yt">YouTube</span>' : r.source_type === "file" ? '<span class="badge file">file</span>' : r.source_type === "images" ? '<span class="badge file">images</span>' : "";
+      const src = r.source_type === "youtube" ? '<span class="badge yt">YouTube</span>' : r.source_type === "instagram" ? '<span class="badge ig">Instagram</span>' : r.source_type === "file" ? '<span class="badge file">file</span>' : r.source_type === "images" ? '<span class="badge file">images</span>' : "";
       const nimg = r.images ? `<span class="badge">🖼 ${r.images}</span>` : "";
       const grid = r.grid ? `<span class="badge">${esc(r.grid)} Hz</span>` : "";
       return `<div class="run ${r.id === RUN ? "active" : ""}" data-id="${esc(r.id)}" title="${esc(r.headline || r.title || r.id)}">
@@ -211,9 +212,10 @@ function render(rep) {
   $$(".run").forEach((r) => r.classList.toggle("active", r.dataset.id === RUN));
   const inp = rep.input || {}, src = rep.source || {};
   $("#runtitle").textContent = inp.file || RUN;
-  $("#runmeta").textContent = src.type === "images" ? `Images-only run · ${((rep.visuals || {}).images || []).length} image(s) · run ${RUN}`
-    : `${src.type === "youtube" ? "YouTube audio" : "Uploaded file"} · ${fmtT(inp.duration_s)} analysed · ${inp.sample_rate} Hz · run ${RUN}`;
-  const imagesOnly = src.type === "images";
+  const imagesOnly = !inp.playback;   // images, an Instagram photo post, or a video without usable audio
+  const kind = { youtube: "YouTube audio", instagram: "Instagram", images: "Images-only run" }[src.type] || "Uploaded file";
+  $("#runmeta").textContent = imagesOnly ? `${kind} · ${((rep.visuals || {}).images || []).length} image(s) · no audio analysed · run ${RUN}`
+    : `${kind} · ${fmtT(inp.duration_s)} analysed · ${inp.sample_rate} Hz · run ${RUN}`;
   player.style.display = imagesOnly ? "none" : ""; $(".player-card > .small.muted").style.display = imagesOnly ? "none" : "";
   if (imagesOnly) { player.removeAttribute("src"); player.load(); } else { player.src = runUrl("/audio"); player.load(); }
   $("#htmlreport").href = runUrl("/report.html");
@@ -223,7 +225,7 @@ function render(rep) {
   $("#jsonreport").href = fileUrl("report.json"); $("#jsonreport").setAttribute("download", `${RUN}-report.json`);
   renderSummary(rep); renderSource(src); renderSpecTabs(rep);
   const d = rep.detectors || {};
-  renderENF(d.enf); renderVisuals(rep); setRTab(src.type === "images" ? "visuals" : RTAB);
+  renderENF(d.enf); renderVisuals(rep); setRTab(imagesOnly ? "visuals" : RTAB);
   renderAircraft(d.aircraft, d.adsb); renderTones(d.tones); renderBio(d.bioacoustics); renderSpeech(d.speech);
   window.scrollTo({ top: $("#results").offsetTop - 60, behavior: "smooth" });
 }
@@ -240,9 +242,14 @@ function renderSummary(rep) {
 
 function renderSource(src) {
   const card = $("#srccard");
-  if (!src || src.type !== "youtube") { card.hidden = true; return; }
+  if (!src || !["youtube", "instagram"].includes(src.type)) { card.hidden = true; return; }
   card.hidden = false;
-  const rows = [["Title", src.title], ["Channel", src.uploader], ["Uploaded", src.upload_date], ["Video length", src.duration ? fmtT(src.duration) : null],
+  const ig = src.type === "instagram";
+  $("#srccard h2").textContent = ig ? "◎ Instagram post metadata" : "▶ YouTube video metadata";
+  $("#srccard .warnnote").innerHTML = `Supplied by ${ig ? "the Instagram poster" : "YouTube"}. This is <b>not</b> derived from the analysis — it can be wrong or misleading about where the media was recorded.`;
+  const media = ig && src.media ? [src.media.videos ? `${src.media.videos} video(s)` : "", src.media.images ? `${src.media.images} image(s)` : ""].filter(Boolean).join(", ") : null;
+  const rows = [[ig ? "Caption" : "Title", ig ? src.caption : src.title], [ig ? "Account" : "Channel", ig && src.uploader ? "@" + src.uploader + (src.uploader_name ? ` (${src.uploader_name})` : "") : src.uploader],
+    ["Uploaded", src.upload_date], ["Video length", src.duration ? fmtT(src.duration) : null], ["Post contains", media],
     ["Link", src.webpage_url ? `<a href="${esc(src.webpage_url)}" target="_blank" rel="noopener noreferrer">${esc(src.webpage_url)}</a>` : null],
     ["Clip analysed", src.clip ? `from ${fmtT(src.clip.start_s)}${src.clip.duration_s ? ", " + src.clip.duration_s + " s" : ""}` : null]]
     .filter(([, v]) => v !== null && v !== undefined && v !== "");
@@ -621,8 +628,9 @@ function renderVisuals(rep) {
   const v = rep.visuals || {}, imgs = v.images || [], src = rep.source || {};
   $("#viscount").textContent = imgs.length ? imgs.length : "";
   VIS_SEL = new Set([...VIS_SEL].filter((id) => imgs.some((x) => x.id === id)));
-  const audio = src.type !== "images";
-  const canVideo = src.type === "youtube" || /\.(mp4|mov|webm|mkv|m4v|avi|3gp)$/i.test(src.filename || "");
+  const audio = !!(rep.input || {}).playback;
+  const canVideo = src.type === "youtube" || (src.type === "instagram" && !!(src.media || {}).videos)
+    || /\.(mp4|mov|webm|mkv|m4v|avi|3gp)$/i.test(src.filename || "");
   const gallery = imgs.map((x) => {
     const gps = (x.exif || {}).gps;
     return `<figure class="vthumb ${VIS_SEL.has(x.id) ? "sel" : ""}" data-id="${esc(x.id)}">
@@ -637,7 +645,7 @@ function renderVisuals(rep) {
   b.innerHTML = `
     <div class="vstep"><h3>1 · Images</h3>
       <div class="inline"><label class="btn">⬆ Add screengrabs<input type="file" id="visup" multiple hidden accept="image/*"></label>
-      ${canVideo ? `<span class="muted small">or grab frames from the ${src.type === "youtube" ? "YouTube video (downloads the ≤720p video stream on first use)" : "uploaded video"}:</span>` : ""}</div>
+      ${canVideo ? `<span class="muted small">or grab frames from the ${src.type === "youtube" ? "YouTube video (downloads the ≤720p video stream on first use)" : src.type === "instagram" ? "Instagram video" : "uploaded video"}:</span>` : ""}</div>
       ${canVideo ? `<div class="inline vframes">
         <input id="vtimes" placeholder="times in s, e.g. 12, 45.5" size="22"><button id="vnow" class="btn tiny" title="Use the player's current time">＋ player time</button>
         <input id="vevery" placeholder="every N s" size="9"><input id="vscene" placeholder="scene 0.3" size="9" title="Scene-change threshold 0.05–0.9 (lower = more frames)">

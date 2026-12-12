@@ -470,10 +470,16 @@ def _transcript(d) -> str:
 def _source(report) -> str:
     src, inp = report.get("source") or {}, report.get("input") or {}
     rows = []
-    if src.get("type") == "youtube":
-        for k, label in (("title", "Title"), ("uploader", "Channel"), ("upload_date", "Uploaded"), ("webpage_url", "URL")):
+    if src.get("type") in ("youtube", "instagram"):
+        ig = src.get("type") == "instagram"
+        fields = ((("caption", "Caption"), ("uploader", "Account"), ("upload_date", "Posted"), ("webpage_url", "URL")) if ig
+                  else (("title", "Title"), ("uploader", "Channel"), ("upload_date", "Uploaded"), ("webpage_url", "URL")))
+        for k, label in fields:
             if src.get(k):
-                rows.append([label, f'<a href="{e(src[k])}">{e(src[k])}</a>' if k == "webpage_url" else e(src[k])])
+                v = f"@{src[k]}" if ig and k == "uploader" else src[k]
+                rows.append([label, f'<a href="{e(v)}">{e(v)}</a>' if k == "webpage_url" else e(v)])
+        if ig and src.get("media"):
+            rows.append(["Post contains", e(f"{src['media'].get('videos', 0)} video(s), {src['media'].get('images', 0)} image(s)")])
     else:
         rows.append(["File", e(src.get("filename") or inp.get("file"))])
     if inp.get("duration_s"):
@@ -485,9 +491,10 @@ def _source(report) -> str:
     md = inp.get("metadata") or {}
     if md.get("format_name"):
         rows.append(["Container", e(md.get("format_name")) + (" · has video" if md.get("has_video") else "")])
-    return (table(["", ""], rows, "kv") + (note("YouTube metadata is supplied by the uploader and is not derived from the "
-                                               "analysis. It can be wrong or misleading about where the audio was recorded.", "warn")
-                                          if src.get("type") == "youtube" else ""))
+    who = {"youtube": "YouTube metadata is supplied by the uploader", "instagram": "The Instagram caption and account details are supplied by the poster"}
+    return (table(["", ""], rows, "kv") + (note(f"{who[src['type']]} and are not derived from the analysis. They can be wrong or "
+                                               "misleading about where the media was recorded.", "warn")
+                                          if src.get("type") in who else ""))
 
 
 METHODS = [
@@ -590,7 +597,8 @@ def render_html(report: dict, out_dir: str | Path, dst: str | Path) -> Path:
     d = report.get("detectors") or {}
     src, inp = report.get("source") or {}, report.get("input") or {}
     title = src.get("title") or inp.get("file") or "Untitled media"
-    kind = {"youtube": "YouTube video", "images": "Image set", "file": "Uploaded media"}.get(src.get("type"), "Media")
+    kind = {"youtube": "YouTube video", "instagram": "Instagram post", "images": "Image set",
+            "file": "Uploaded media"}.get(src.get("type"), "Media")
     meta = [f"<span>{e(kind)}</span>"]
     if inp.get("duration_s"):
         meta.append(f"<span>{_t(inp['duration_s'])} analysed</span>")

@@ -24,7 +24,8 @@ from ..detectors import adsb as adsb_mod
 from ..detectors import bioacoustics as bio_mod
 from ..detectors import enf as enf_mod
 from ..detectors import gbif as gbif_mod
-from ..pipeline import DETECTORS, Options, analyze, analyze_url, capabilities
+from ..instagram import is_instagram_url, parse_instagram_url
+from ..pipeline import DETECTORS, Options, analyze, analyze_instagram, analyze_url, capabilities
 from ..youtube import YouTubeError, download_video, parse_youtube_url
 
 STATIC = Path(__file__).parent / "static"
@@ -199,7 +200,7 @@ async def api_analyze_url(
     start_s: str = Form(""), duration_s: str = Form(""),
 ):
     try:
-        parsed = parse_youtube_url(url)
+        parsed = parse_instagram_url(url) if is_instagram_url(url) else parse_youtube_url(url)
     except YouTubeError as e:
         raise HTTPException(400, str(e))
     opts = _opts(detectors, lat, lon, radius_km, adsb, species, month, recorded_at, whisper_model, language,
@@ -209,6 +210,10 @@ async def api_analyze_url(
         ref = jdir / "enf_reference.csv"
         await _save_upload(enf_reference, ref)
         opts.enf_reference_csv = str(ref)
+    if "shortcode" in parsed:
+        rid = _start_job(f"instagram:{parsed['shortcode']}", jdir,
+                         lambda say: analyze_instagram(parsed["url"], jdir, opts, progress=say))
+        return {"run_id": rid, "job_id": rid, "shortcode": parsed["shortcode"]}
     rid = _start_job(f"youtube:{parsed['video_id']}", jdir,
                      lambda say: analyze_url(parsed["url"], jdir, opts, progress=say))
     return {"run_id": rid, "job_id": rid, "video_id": parsed["video_id"]}
