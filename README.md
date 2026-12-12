@@ -8,6 +8,7 @@ Audio geolocation OSINT toolkit. Drop in a video or audio file and it pulls out 
 | **Aircraft + open ADS-B** | Removes stationary hum, tracks moving narrowband harmonics in 30–500 Hz, flags downward Doppler sweeps (approach → recede), and estimates closest-approach time, Δf and source speed. Optionally queries **airplanes.live** and **OpenSky** near a candidate lat/lon and ranks nearby aircraft against each pass | ✅ (network needed for ADS-B) |
 | **Bioacoustics** | **BirdNET** species detection (optional extra), a spectral bird-band fallback that always runs, and **GBIF** occurrence-by-country range lookups (cached) to see where the detected species overlap | ✅ fallback + GBIF · BirdNET is optional |
 | **Speech / accent** | Local Whisper transcription (faster-whisper or openai-whisper), detected language + probability, timestamped segments, and heuristic clue extraction (places, currencies, regional slang, phone/address/postcode patterns) | optional extra |
+| **Sirens & phone tones** | Finds steady, pure tones and matches their frequencies and on/off cadence to national telephone tone plans (ITU-T E.180: NANP, UK double-ring, CEPT 425 Hz, French, Russian, Japanese, Chinese, Indian). Tracks the dominant pitch in 300–2500 Hz to classify sirens as hi-lo two-tone (with an interval hint) or wail / yelp / phaser sweeps | ✅ |
 | **Claude synthesis** | Sends the **structured findings only (never audio)** to Claude for ranked geolocation hypotheses. Uses `ANTHROPIC_API_KEY` if set, otherwise the local `claude` CLI (Claude Code) automatically whenever it is on `PATH` | ✅ when `claude` or an API key is available |
 
 An offline rule-based summary (for example ENF grid ∩ species range) always runs, with or without Claude.
@@ -88,6 +89,7 @@ Web API (all under `/api`): `POST /analyze` (multipart file), `POST /analyze-url
 - **Aircraft**: Doppler ratio *r = f_approach / f_recede* gives *v ≈ c·(r−1)/(r+1)*. Live ADS-B snapshots only describe current traffic. They help with recent or live footage, or with learning typical traffic, aircraft types and approach paths over a candidate site.
 - **Bioacoustics**: GBIF occurrence counts carry observer bias (lots of records from the US and Europe). Treat them as a range filter, not a probability.
 - **Speech**: the clue extraction is heuristic. Always verify by hand.
+- **Sirens & phone tones**: a matched tone plan is a strong clue for which phone network generated the tone. That can be the far end of an international call, and films, TV and games reuse these sounds. Siren styles are only weak regional hints: wail/yelp is common far beyond North America, and the hi-lo interval hints (fourth ≈ German Martinhorn, whole tone ≈ French "pin-pon") vary by service. Tones too quiet to read the cadence are reported as nothing rather than a guess, and single engine revs are not counted as sirens. In synthetic tests a ringback was still read correctly at about −9 dB broadband SNR, and below that it drops out instead of being mislabelled.
 
 ## Development
 

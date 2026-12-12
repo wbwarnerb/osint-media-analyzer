@@ -21,7 +21,7 @@ def _echo_summary(report: dict):
                     f"uploaded {src.get('upload_date')} · {src.get('webpage_url')}", fg="bright_black")
     click.secho(f"\n== {report['input']['file']}  ({report['input']['duration_s']} s @ {report['input']['sample_rate']} Hz)",
                 bold=True)
-    for name in ("enf", "aircraft", "adsb", "bioacoustics", "speech"):
+    for name in ("enf", "aircraft", "adsb", "tones", "bioacoustics", "speech"):
         if name in d:
             body = d[name] or {}
             st = body.get("status", "?")
@@ -49,7 +49,7 @@ def _echo_summary(report: dict):
 @click.group()
 @click.version_option(__version__)
 def main():
-    """Audio geolocation OSINT toolkit (ENF, bioacoustics, speech, aircraft/ADS-B)."""
+    """Audio geolocation OSINT toolkit (ENF, bioacoustics, speech, aircraft/ADS-B, sirens/phone tones)."""
 
 
 @main.command()

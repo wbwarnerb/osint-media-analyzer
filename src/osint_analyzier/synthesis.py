@@ -66,6 +66,28 @@ def heuristic_summary(report: dict) -> dict:
         if best:
             evidence.append({"detector": "adsb", "weight": 0.4, "finding": "ADS-B candidates: " + ", ".join(
                 f"{b.get('callsign') or b.get('icao24')} ({b.get('type') or '?'}, {b.get('distance_km')} km)" for b in best[:3])})
+    tn = d.get("tones") or {}
+    phone = [e for e in tn.get("phone_tones") or [] if e.get("best")]
+    for e in phone[:4]:
+        evidence.append({"detector": "tones", "weight": e["confidence"],
+                         "finding": f"{e['best']} ({' + '.join(f'{f:g}' for f in e['freqs_hz'])} Hz) at {e['start']} s",
+                         "detail": e["regions"] + ". " + (tn.get("caveat") or "")})
+    if phone:
+        best = max(phone, key=lambda e: e["confidence"])
+        regions = list(dict.fromkeys(m["regions"] for e in phone for m in e["matches"][:2]))
+        hyps.append({"region": "Telephone tone plan", "basis": "phone call-progress tones",
+                     "candidates": regions, "confidence": round(best["confidence"] * 0.8, 3)})
+    sirens = tn.get("sirens") or []
+    for s in sirens[:4]:
+        desc = (f"hi-lo siren {s['tones_hz'][0]:g}/{s['tones_hz'][1]:g} Hz" + (f", {s['interval_hint']}" if s.get("interval_hint") else "")
+                if s["type"] == "hi-lo" else f"{s['type']} siren {s['f_low_hz']:g}–{s['f_high_hz']:g} Hz")
+        evidence.append({"detector": "tones", "weight": s["confidence"], "finding": f"{desc} at {s['start']} s",
+                         "detail": s["regions"]})
+    if sirens:
+        best = max(sirens, key=lambda s: s["confidence"])
+        hyps.append({"region": f"Siren style ({best['type']})", "basis": "siren pattern",
+                     "candidates": [best.get("interval_hint") or best["regions"]] if best["type"] == "hi-lo" else [best["regions"]],
+                     "confidence": round(best["confidence"] * 0.5, 3)})
     # Cross-check: ENF vs. species countries
     if grid in (50, 60) and combo:
         sixty = {"US", "CA", "MX", "BR", "CO", "VE", "PE", "EC", "TW", "KR", "PH", "SA", "CR", "PA", "GT", "HN",
@@ -114,9 +136,12 @@ def _slim(report: dict) -> dict:
 
 
 PROMPT = """You are an OSINT geolocation analyst. Below are structured findings extracted from the AUDIO of a video
-(ENF mains-hum analysis, BirdNET/GBIF bioacoustics, speech/transcript clues, aircraft Doppler + ADS-B). Combine them
+(ENF mains-hum analysis, BirdNET/GBIF bioacoustics, speech/transcript clues, aircraft Doppler + ADS-B,
+telephone call-progress tones and siren patterns). Combine them
 into ranked geolocation hypotheses. Weigh reliability (ENF grid classification is strong evidence for broad region;
-species ranges narrow by country; transcript clues can be specific but noisy). Note contradictions and what extra
+species ranges narrow by country; transcript clues can be specific but noisy; phone tones identify the
+network's national tone plan, and siren styles are only weak regional hints, since both can come from
+films, TV, imported vehicles or the far end of an international call). Note contradictions and what extra
 checks would confirm or refute each hypothesis.
 
 Respond with ONLY a JSON object of the form:

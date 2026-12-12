@@ -12,9 +12,9 @@ from typing import Callable
 import numpy as np
 
 from . import __version__, audio, spectrogram, synthesis, youtube
-from .detectors import adsb, aircraft, bioacoustics, enf, speech
+from .detectors import adsb, aircraft, bioacoustics, enf, speech, tones
 
-DETECTORS = ("enf", "bioacoustics", "speech", "aircraft")
+DETECTORS = ("enf", "bioacoustics", "speech", "aircraft", "tones")
 
 
 @dataclass
@@ -121,6 +121,9 @@ def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
             d["adsb"] = _run("adsb", lambda: adsb.analyze(evs, opts.lat, opts.lon, opts.radius_km,
                                                           when=opts.adsb_time, recording_start=rec_start),
                              timings, errors)
+    if "tones" in opts.detectors:
+        say("Sirens & phone tones")
+        d["tones"] = _run("tones", lambda: tones.analyze(y, sr), timings, errors)
     if "bioacoustics" in opts.detectors:
         say("Bioacoustics (BirdNET / GBIF)")
         d["bioacoustics"] = _run("bioacoustics", lambda: bioacoustics.analyze(

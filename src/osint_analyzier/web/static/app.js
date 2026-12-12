@@ -71,7 +71,7 @@ $("#yturl").addEventListener("input", () => {
 
 function buildForm() {
   const fd = new FormData();
-  fd.append("detectors", $$("input[name=det]:checked").map((x) => x.value).join(",") || "enf,bioacoustics,speech,aircraft");
+  fd.append("detectors", $$("input[name=det]:checked").map((x) => x.value).join(",") || "enf,bioacoustics,speech,aircraft,tones");
   const add = (k, id) => fd.append(k, $(id).value.trim());
   add("lat", "#lat"); add("lon", "#lon"); add("radius_km", "#radius"); add("recorded_at", "#recorded");
   add("species", "#species"); add("whisper_model", "#wmodel"); add("start_s", "#start_s"); add("duration_s", "#duration_s");
@@ -193,7 +193,7 @@ function render(rep) {
   $("#jsonreport").href = fileUrl("report.json"); $("#jsonreport").setAttribute("download", `${RUN}-report.json`);
   renderSummary(rep); renderSource(src); renderSpecTabs(rep);
   const d = rep.detectors || {};
-  renderENF(d.enf); renderAircraft(d.aircraft, d.adsb); renderBio(d.bioacoustics); renderSpeech(d.speech);
+  renderENF(d.enf); renderAircraft(d.aircraft, d.adsb); renderTones(d.tones); renderBio(d.bioacoustics); renderSpeech(d.speech);
   window.scrollTo({ top: $("#results").offsetTop - 60, behavior: "smooth" });
 }
 
@@ -544,6 +544,29 @@ function renderBioJudgement(j) {
     ${(j.species_notes || []).length ? `<details><summary>Per-species notes</summary><table>${j.species_notes.map((n) => `<tr><td>${esc(n.species)}</td><td><span class="badge ${fit[n.fit] || ""}">${esc(n.fit)}</span></td><td>${esc(n.note)}</td></tr>`).join("")}</table></details>` : ""}
     ${(j.caveats || []).length ? `<ul class="small muted">${j.caveats.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>` : ""}
     <div class="small muted">via ${esc(j.backend || "")}${j.model ? " · " + esc(j.model) : ""} · based on ${esc((j.based_on || []).join(", "))}</div>`;
+}
+
+function renderTones(x) {
+  const b = $("#tonecard .body");
+  if (!x) { b.innerHTML = noRun; return; }
+  if (x.status !== "ok") return failed(b, x);
+  const hz = (a) => (a || []).map((f) => num(f, 1)).join(" + ");
+  const phone = (x.phone_tones || []).map((e) => `<tr class="click" data-s="${e.start}" data-e="${e.end}">
+    <td>${tsLink(e.start, num(e.start, 1) + " s")}</td><td>${hz(e.freqs_hz)} Hz${e.modulation_hz ? ` <span class="muted">(${e.modulation_hz} Hz AM)</span>` : ""}</td>
+    <td>${e.continuous ? "continuous" : esc((e.cycles_s || []).slice(0, 3).map((c) => `${num(c[0], 2)}/${num(c[1], 2)}`).join(", "))}</td>
+    <td>${e.best ? `<b>${esc(e.best)}</b><div class="small">${esc(e.regions)}</div>` : '<span class="muted">no tone plan matched</span>'}
+      ${(e.matches || []).length > 1 ? `<div class="small muted">also: ${esc(e.matches.slice(1).map((m) => m.name).join(", "))}</div>` : ""}</td>
+    <td>${num((e.confidence || 0) * 100, 0)}%</td></tr>`).join("");
+  const sir = (x.sirens || []).map((s) => `<tr class="click" data-s="${s.start}" data-e="${s.end}">
+    <td>${tsLink(s.start, num(s.start, 1) + " s")}</td><td><b>${esc(s.type)}</b></td>
+    <td>${s.type === "hi-lo" ? `${hz(s.tones_hz)} Hz, ${num(s.dwell_s, 2)} s each, ratio ${num(s.interval_ratio, 3)}` : `${num(s.f_low_hz, 0)}–${num(s.f_high_hz, 0)} Hz, period ${num(s.period_s, 2)} s`}</td>
+    <td>${s.interval_hint ? `<b>${esc(s.interval_hint)}</b><div class="small">${esc(s.regions)}</div>` : `<span class="small">${esc(s.regions)}</span>`}</td>
+    <td>${num((s.confidence || 0) * 100, 0)}%</td></tr>`).join("");
+  b.innerHTML = `<p>${esc(x.interpretation)}</p>
+    ${phone ? `<h2 style="margin-top:.6rem">Phone tones</h2><table><tr><th>Start</th><th>Frequencies</th><th>On/off (s)</th><th>Tone plan</th><th>Conf</th></tr>${phone}</table>` : ""}
+    ${sir ? `<h2 style="margin-top:.6rem">Sirens</h2><table><tr><th>Start</th><th>Style</th><th>Pattern</th><th>Suggests</th><th>Conf</th></tr>${sir}</table>` : ""}
+    ${phone || sir ? `<p class="small muted">${esc(x.caveat || "")}</p>` : ""}`;
+  $$("tr.click", b).forEach((tr) => tr.addEventListener("click", (ev) => { if (ev.target.closest("a.ts")) return; zoomToTime(+tr.dataset.s, +tr.dataset.e); }));
 }
 
 function renderSpeech(s) {

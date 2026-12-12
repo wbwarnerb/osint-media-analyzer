@@ -50,7 +50,7 @@ def render_html(report: dict, out_dir: str | Path, dst: str | Path) -> Path:
         meta = (report.get("spectrograms") or {}).get(name)
         if isinstance(meta, dict) and meta.get("file"):
             parts.append(f"<div class=card><h2>{label}</h2><img src='{_img(out_dir / meta['file'])}'></div>")
-    for name in ("enf", "aircraft", "adsb", "bioacoustics", "speech"):
+    for name in ("enf", "aircraft", "adsb", "tones", "bioacoustics", "speech"):
         if name in d:
             body = d[name]
             interp = body.get("interpretation") or body.get("note") or ""
