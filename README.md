@@ -16,7 +16,7 @@ osint-analyzier web            # opens http://127.0.0.1:8765 in your browser
 
 | Detector | What it does | Ready out of the box? |
 |---|---|---|
-| **ENF mains hum** | Welch PSD + harmonic-weighted SNR at 50/100/150/200 Hz vs 60/120/180/240 Hz → grid classification (50 / 60 / inconclusive) with a confidence score, a second-by-second ENF track, broad grid regions, and sliding-window Pearson correlation against a reference ENF CSV | ✅ |
+| **ENF mains hum** | Welch PSD + harmonic-weighted SNR at 50/100/150/200 Hz vs 60/120/180/240 Hz → grid classification (50 / 60 / inconclusive) with a confidence score, a second-by-second ENF track combined from every strong harmonic, then **which grid and when**: the track is matched against public second-by-second grid logs (Great Britain from NESO, Nordic from Fingrid) to give the grid and the recording's start time, or against any reference CSV you supply | ✅ (network for grid logs) |
 | **Aircraft + open ADS-B** | Removes stationary hum, tracks moving narrowband harmonics in 30–500 Hz, flags downward Doppler sweeps (approach → recede), and estimates closest-approach time, Δf and source speed. Optionally queries **airplanes.live** and **OpenSky** near a candidate lat/lon and ranks nearby aircraft against each pass | ✅ (network needed for ADS-B) |
 | **Bioacoustics** | **BirdNET** species detection (optional extra), a spectral bird-band fallback that always runs, and **GBIF** occurrence-by-country range lookups (cached) to see where the detected species overlap | ✅ fallback + GBIF · BirdNET is optional |
 | **Speech / accent** | Local Whisper transcription (faster-whisper or openai-whisper), detected language + probability, timestamped segments, and heuristic clue extraction (places, currencies, regional slang, phone/address/postcode patterns) | optional extra |
@@ -69,6 +69,7 @@ osint-analyzier analyze clip.mov --detectors enf,aircraft --offline             
 osint-analyzier web --port 8765          # local web UI at http://127.0.0.1:8765
 osint-analyzier gbif "Turdus merula" "Corvus corax"
 osint-analyzier adsb --lat 51.47 --lon -0.45 --radius-km 25
+osint-analyzier enf-match runs/<run> --from 2026-09-01 --to 2026-09-30   # search GB/Nordic grid logs for a saved run
 osint-analyzier enf-correlate runs/<run>/report.json reference.csv
 osint-analyzier demo demo.wav            # synthetic 60 Hz hum + Doppler aircraft pass + chirps
 osint-analyzier doctor
@@ -76,6 +77,28 @@ osint-analyzier doctor
 
 Each run writes `audio.wav`, `report.json`, and spectrogram PNGs to `runs/<name>-<timestamp>/` (or `--work-dir`):
 `spectrogram_full.png`, `spectrogram_enf.png` (4×2 harmonic zoom grid), `enf_track.png`, `spectrogram_aircraft.png` (20–500 Hz, with detected passes marked), and `spectrogram_bird.png`.
+
+### When and where from the mains hum (grid-log matching)
+
+Every synchronous grid's frequency wanders by a few hundredths of a hertz, and at any moment the wander is identical everywhere on that grid. A recording that picked up mains hum carries a copy of that wander, so comparing it with published grid logs can tell you which grid it came from and when it was recorded.
+
+When the hum is 50 Hz, each analysis automatically searches the grids that publish free second-by-second logs:
+
+| Grid | Covers | Source | Published |
+|---|---|---|---|
+| Great Britain | England, Scotland, Wales | [NESO system frequency](https://www.neso.energy/data-portal/system-frequency-data) (1 s, UTC) | about a month after the month ends |
+| Nordic | Norway, Sweden, Finland, eastern Denmark | [Fingrid dataset 339](https://data.fingrid.fi/en/datasets/339) (10 Hz) | about 2-3 months after |
+
+- **Search window:** by default the 30 days before a YouTube/Instagram upload, or ±2 days around a file's recorded time. Set it yourself with *Grid-log search from/to* in the web app, `--enf-from/--enf-to` on `analyze`, or `--from/--to` on `enf-match` (up to 92 days).
+- **Downloads:** about 70 MB per grid per month, cached day by day in `~/.cache/osint-analyzier/enf` (`OSINT_ENF_CACHE` to move it). Only the month is requested; nothing about the recording is sent. `--offline` or `--no-enf-match` turns it off. The Nordic archives are `.7z`: macOS `tar` opens them; elsewhere install 7-Zip or `py7zr`.
+- **How a match is judged:** every second in the window is scored by how far the clip's frequencies are from the log's. A real match sits within the measurement noise (a few mHz). What separates it from luck is that the *next-best* time, at least a clip-length away, fits clearly worse. The result is one of:
+  - **Match**: fits within noise, the next-best time fits at least 1.8× worse, and at least 3 minutes of hum.
+  - **Possible**: the same with 1.5× and 90 s or more. Treat the time as a lead.
+  - **Ambiguous**: fits closely at several times.
+  - **Too short**: under 60 s of hum. Grid frequency wanders like a random walk, so short clips fit many moments by chance. It still says if nothing in a grid even comes close, which counts against that grid.
+  - **Too noisy**, **No match** (wrong grid or outside the dates) and **No data** (the month isn't published yet).
+- **Calibration:** on real GB and Nordic logs, planted 75-240 s clips were found to the exact second on the right grid, and the other grid came back as no match. Time-reversed decoys, which can't be real matches, never reached the match threshold.
+- **Not covered:** Continental Europe, Ireland, the Baltic/Russian grid, India, China, Australia, Japan and every 60 Hz grid have no free second-by-second log we can fetch. Upload a reference CSV for those (below).
 
 ### Reference ENF CSV format
 
@@ -144,7 +167,7 @@ Web API (all under `/api`): `POST /analyze` (multipart file), `POST /analyze-url
 
 ## How the detectors work and their limits
 
-- **ENF**: a strong 50 or 60 Hz hum is solid evidence for the broad grid region. Battery-powered phones outdoors often capture no hum, so expect *inconclusive* in that case. To pin an exact time you need a reference log from the same synchronous grid that covers the recording window. A tone near 50/60 Hz is rejected as mains hum if it sits more than 0.2 Hz off nominal, its harmonics disagree, or its track is erratic, so motors and fans no longer pass as a grid. Reference matching is skipped for unreliable tracks (`enf-correlate --force` overrides) and reports distinct candidate times with `margin_r`, the lead of the best over the runner-up. Treat a small margin or a clip under about 2 minutes as ambiguous.
+- **ENF**: a strong 50 or 60 Hz hum is solid evidence for the broad grid region. Battery-powered phones outdoors often capture no hum, so expect *inconclusive* in that case. To pin the grid and the time, the hum is matched against grid logs (see *When and where from the mains hum*); clips under a minute cannot be timestamped. A tone near 50/60 Hz is rejected as mains hum if it sits more than 0.2 Hz off nominal, its harmonics disagree, or its track is erratic, so motors and fans no longer pass as a grid. Reference matching is skipped for unreliable tracks (`enf-correlate --force` overrides) and reports distinct candidate times with `margin_r`, the lead of the best over the runner-up. Treat a small margin or a clip under about 2 minutes as ambiguous.
 - **Aircraft**: Doppler ratio *r = f_approach / f_recede* gives *v ≈ c·(r−1)/(r+1)*. Live ADS-B snapshots only describe current traffic. They help with recent or live footage, or with learning typical traffic, aircraft types and approach paths over a candidate site.
 - **Bioacoustics**: GBIF occurrence counts carry observer bias (lots of records from the US and Europe). Treat them as a range filter, not a probability.
 - **Speech**: the clue extraction is heuristic. Always verify by hand.
@@ -173,7 +196,9 @@ src/osint_analyzier/
   report.py           shareable HTML report + PDF via headless Chrome
   cli.py              click CLI
   detectors/
-    enf.py            grid classification, ENF track, reference correlation
+    enf.py            grid classification, multi-harmonic ENF track, reference CSV correlation
+    enf_grids.py      GB (NESO) / Nordic (Fingrid) grid-log download + per-day cache
+    enf_match.py      grid-log search: which grid and when, with calibrated verdicts
     aircraft.py       Doppler pass detection
     adsb.py           airplanes.live / OpenSky clients + correlation
     bioacoustics.py   BirdNET wrapper + bird-band fallback

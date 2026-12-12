@@ -11,6 +11,8 @@ def _isolate(tmp_path, monkeypatch):
     monkeypatch.setenv("OSINT_ANALYZIER_CACHE", str(tmp_path / "cache"))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setenv("OSINT_DISABLE_CLAUDE_CLI", "1")  # tests opt in with a fake claude on PATH
+    monkeypatch.setenv("OSINT_ENF_CACHE", str(tmp_path / "enfcache"))
+    monkeypatch.setenv("OSINT_ENF_OFFLINE", "1")         # grid logs are never downloaded in tests
 
 
 @pytest.fixture(scope="session")

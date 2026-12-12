@@ -31,6 +31,30 @@ def heuristic_summary(report: dict) -> dict:
                          "finding": f"{grid} Hz mains grid", "detail": enf.get("interpretation")})
         hyps.append({"region": f"{grid} Hz grid region", "basis": "ENF",
                      "candidates": (enf.get("regions") or {}).get("regions", []), "confidence": enf.get("confidence", 0)})
+        gm = enf.get("grid_match") or {}
+        top = next((g for g in gm.get("grids") or [] if g.get("verdict") in ("match", "possible")), None)
+        if gm.get("status") in ("match", "possible") and top:
+            b = top["best"]
+            conf = 0.9 if top["verdict"] == "match" else 0.6
+            when = b["start_utc"][:19].replace("T", " ")
+            evidence.append({"detector": "enf", "weight": conf,
+                             "finding": f"Hum matches the {top['grid_name']} grid log at {when} UTC",
+                             "detail": top.get("explanation")})
+            hyps.pop()   # the specific grid replaces the broad "50/60 Hz region" hypothesis
+            hyps.append({"region": f"{top['grid_name']} grid",
+                         "basis": f"ENF grid-log match, recording started ≈{when} UTC",
+                         "candidates": [top["covers"]], "confidence": conf,
+                         "time_utc": b["start_utc"], "time_local": b["start_local"]})
+        elif gm.get("grids"):
+            for g in gm["grids"]:
+                if g.get("verdict") in ("no_match", "too_short") and g.get("status") == "ok" and g.get("best"):
+                    fit = g["best"]["rmse_mhz"]
+                    if g["verdict"] == "no_match" or "counts against" in (g.get("explanation") or ""):
+                        evidence.append({"detector": "enf", "weight": 0.3,
+                                         "finding": f"No match in the {g['grid_name']} grid log "
+                                                    f"{gm['window_start'][:10]} to {gm['window_end'][:10]} "
+                                                    f"(closest {fit} mHz)",
+                                         "detail": g.get("explanation")})
     bio = d.get("bioacoustics") or {}
     rev = bio.get("review") or {}
     combo = ((rev.get("gbif") if rev else bio.get("gbif")) or {}).get("combined_countries") or []
@@ -117,6 +141,8 @@ def _slim(report: dict) -> dict:
     if enf.get("track"):
         tr = enf["track"]
         enf["track"] = {k: v for k, v in tr.items() if k not in ("times", "freqs")}
+    for g in (enf.get("grid_match") or {}).get("grids") or []:
+        g.pop("overlay", None)
     bio = r.get("detectors", {}).get("bioacoustics") or {}
     if bio.get("fallback"):
         bio["fallback"].pop("segments", None)

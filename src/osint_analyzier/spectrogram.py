@@ -133,6 +133,28 @@ def render_enf_track(times, freqs, nominal, path, figsize=(16, 3.5)) -> dict | N
     return meta
 
 
+def render_enf_match(overlay: dict, label: str, path, figsize=(16, 3.5)) -> dict | None:
+    """The clip's ENF track drawn over the grid log at the best-matching time."""
+    if not overlay or not overlay.get("t"):
+        return None
+    t = np.asarray(overlay["t"], float)
+    fig, ax = plt.subplots(figsize=figsize, dpi=DPI)
+    ax.plot(t, overlay["reference"], color="#9aa5b5", lw=3.0, label=f"Grid log: {label}")
+    ax.plot(t, overlay["clip"], color="#d6336c", lw=1.2, label="This recording")
+    ax.set_xlabel("Time into recording (s)")
+    ax.set_ylabel("Frequency (Hz)")
+    ax.set_title("ENF match: recording vs grid log at the best-fitting time")
+    ax.legend(loc="upper right", fontsize=9)
+    ax.grid(alpha=0.3)
+    fig.tight_layout()
+    lo = float(min(np.min(overlay["clip"]), np.min(overlay["reference"])))
+    hi = float(max(np.max(overlay["clip"]), np.max(overlay["reference"])))
+    meta = _axes_meta(fig, ax, t[0], t[-1], lo, hi, path)
+    fig.savefig(path, dpi=DPI)
+    plt.close(fig)
+    return meta
+
+
 def render_all(y, sr, out_dir, aircraft_markers=None) -> dict:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

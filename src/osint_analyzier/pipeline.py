@@ -12,7 +12,7 @@ from typing import Callable
 import numpy as np
 
 from . import __version__, audio, spectrogram, synthesis, youtube
-from .detectors import adsb, aircraft, bioacoustics, enf, speech, tones
+from .detectors import adsb, aircraft, bioacoustics, enf, enf_match, speech, tones
 
 DETECTORS = ("enf", "bioacoustics", "speech", "aircraft", "tones")
 
@@ -35,6 +35,10 @@ class Options:
     language: str | None = None
     allow_model_download: bool = True
     enf_reference_csv: str | None = None
+    enf_grid_match: bool = True            # search public grid logs (GB, Nordic) for when/where the hum matches
+    enf_grids: list[str] = field(default_factory=list)   # empty = every grid with a matching nominal frequency
+    enf_from: datetime | None = None       # search window; default comes from the recording/upload date
+    enf_to: datetime | None = None
     claude: bool = False
     claude_model: str | None = None
     spectrograms: bool = True
@@ -198,6 +202,12 @@ def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
             if m:
                 report["spectrograms"]["enf_track"] = m
 
+    if (d.get("enf") or {}).get("track") and opts.enf_grid_match:
+        say("Matching the hum against grid frequency logs")
+        d["enf"]["grid_match"] = _run("enf_grid_match", lambda: run_grid_match(
+            report, out_dir, grids=opts.enf_grids or None, start=opts.enf_from, end=opts.enf_to,
+            progress=say, allow_download=opts.allow_model_download), timings, errors)
+
     say("Synthesising")
     report["summary"] = synthesis.heuristic_summary(report)
     if opts.claude:
@@ -207,6 +217,24 @@ def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
     (out_dir / "report.json").write_text(json.dumps(report, indent=2, default=str))
     say("Done")
     return report
+
+
+def run_grid_match(report: dict, out_dir: str | Path, grids=None, start=None, end=None, progress=None,
+                   allow_download: bool = True) -> dict:
+    """Search GB/Nordic grid logs for the run's ENF track and draw the best overlay (enf_match.png)."""
+    res = enf_match.match(report, grids=grids, start=start, end=end, progress=progress, allow_download=allow_download)
+    top = next((g for g in res.get("grids") or [] if g.get("overlay")), None)
+    specs = report.get("spectrograms")
+    if top and res.get("status") in ("match", "possible") and isinstance(specs, dict):
+        b = top["best"]
+        m = spectrogram.render_enf_match(top["overlay"], f"{top['grid_name']} from {b['start_utc'][:19].replace('T', ' ')} UTC",
+                                         Path(out_dir) / "enf_match.png")
+        if m:
+            specs["enf_match"] = m
+    elif isinstance(specs, dict):
+        specs.pop("enf_match", None)
+        (Path(out_dir) / "enf_match.png").unlink(missing_ok=True)
+    return res
 
 
 def capabilities() -> dict:
@@ -219,4 +247,6 @@ def capabilities() -> dict:
         "claude_backend": synthesis.claude_backend(),
         "claude": synthesis.claude_info(),
         "detectors": list(DETECTORS),
+        "enf_grids": {k: {"name": v["name"], "nominal": v["nominal"], "covers": v["covers"], "lag": v["lag"]}
+                      for k, v in enf_match.enf_grids.GRIDS.items()},
     }

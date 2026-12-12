@@ -158,6 +158,56 @@ def enf_track(y, sr, nominal, harmonic=1, window_s=4.0, hop_s=1.0, search_half=1
     return t.astype(float), np.asarray(freqs, dtype=float)
 
 
+def combined_track(y, sr, nominal, family_rows, min_snr=10.0, max_drop_db=15.0):
+    """ENF track from every strong harmonic, plus a measurement-noise estimate.
+
+    Each harmonic k gives its own estimate of the fundamental; higher harmonics move k times as far for the
+    same grid change, so they are weighted by SNR (linear) times k². Frames where a harmonic strays from the
+    per-frame median are left out of that frame's average. Noise is estimated from how much the
+    harmonics disagree (independent measurements of the same quantity), or, with a single usable
+    harmonic, from the second difference of the track.
+    """
+    strong = sorted((r for r in family_rows if r["snr_db"] >= min_snr), key=lambda r: -r["snr_db"])
+    if strong:
+        top = strong[0]["snr_db"]
+        strong = [r for r in strong if r["snr_db"] >= top - max_drop_db]
+    if not strong:
+        best = max(family_rows, key=lambda r: r["snr_db"])["harmonic"] if family_rows else 1
+        strong = [{"harmonic": best, "snr_db": 0.0}]
+    tracks, weights, used = [], [], []
+    times = None
+    for r in strong:
+        t, f = enf_track(y, sr, nominal, harmonic=r["harmonic"])
+        if not len(f) or (times is not None and len(f) != len(times)):
+            continue
+        times = t
+        tracks.append(f)
+        weights.append(10 ** (r["snr_db"] / 10) * r["harmonic"] ** 2)
+        used.append(r["harmonic"])
+    if not tracks:
+        return np.array([]), np.array([]), [], 0.0
+    T = np.vstack(tracks)
+    if len(tracks) == 1:
+        f = T[0]
+        noise = float(np.std(np.diff(f, 2)) / np.sqrt(6)) if len(f) > 3 else 0.0
+        return times, f, used, noise
+    w = np.asarray(weights)[:, None] * np.ones_like(T)
+    med = np.median(T, axis=0)
+    w[np.abs(T - med) > 0.02] = 0.0
+    wsum = w.sum(0)
+    f = np.where(wsum > 0, (T * w).sum(0) / np.maximum(wsum, 1e-30), med)
+    # Each harmonic's noise variance is taken as c / weight; every pair's disagreement estimates c, and the
+    # optimally weighted average then has variance c / sum(weights).
+    wts = np.asarray(weights)
+    cs = []
+    for i in range(len(tracks)):
+        for j in range(i + 1, len(tracks)):
+            dd = T[i] - T[j]
+            cs.append(float(np.var(dd - np.median(dd))) / (1 / wts[i] + 1 / wts[j]))
+    noise = float(np.sqrt(np.median(cs) / wts.sum()))
+    return times, f, used, noise
+
+
 def analyze(y, sr) -> dict:
     h50, s50 = harmonic_snr(y, sr, 50)
     h60, s60 = harmonic_snr(y, sr, 60)
@@ -174,12 +224,13 @@ def analyze(y, sr) -> dict:
     nominal = label if label in (50, 60) else (60 if s60 >= s50 else 50)
     fam = h60 if nominal == 60 else h50
     best_h = max(fam, key=lambda r: r["snr_db"])["harmonic"] if fam else 1
-    times, freqs = enf_track(y, sr, nominal, harmonic=best_h)
+    times, freqs, used, noise = combined_track(y, sr, nominal, fam)
     quality = None
     if len(freqs):
         quality = track_quality(freqs, nominal, duration_s=len(y) / sr)
         result["track"] = {
-            "nominal": nominal, "harmonic_used": best_h,
+            "nominal": nominal, "harmonic_used": best_h, "harmonics_combined": used,
+            "noise_hz": round(noise, 5),
             "times": [round(float(v), 3) for v in times],
             "freqs": [round(float(v), 5) for v in freqs],
             "mean_hz": round(float(np.mean(freqs)), 5),

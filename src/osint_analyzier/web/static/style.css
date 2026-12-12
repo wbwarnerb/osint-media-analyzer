@@ -109,3 +109,8 @@ button.primary,.btn.primary{border-color:var(--acc);background:#13233a}
 .mono{font-family:ui-monospace,Menlo,monospace}
 .badge.ok{color:var(--ok);border-color:#1f5a43}
 #varea{width:230px!important}#vnames{width:400px!important}#vtimes{width:190px!important}
+
+.vchip{display:inline-block;font-size:11px;padding:.1rem .5rem;border-radius:99px;border:1px solid #3a4456;color:#aab3c5}
+.vchip.good{color:#4ade80;border-color:#2f6b45;background:#11261a}
+.vchip.warn{color:#fbbf24;border-color:#6b5a2f;background:#2a2210}
+.vchip.muted{color:#8a94a8}

@@ -160,9 +160,17 @@ def _tiles(report, d) -> str:
     t = []
     if enf:
         g = enf.get("nominal_frequency")
-        t.append(tile("Mains grid (ENF)", f"{g} Hz" if g in (50, 60) else e(str(g or "–").capitalize()),
-                      f"confidence {_pct(enf.get('confidence'))}" if g in (50, 60) else "no usable hum",
-                      "good" if g in (50, 60) else "muted"))
+        gm = enf.get("grid_match") or {}
+        top = next((x for x in gm.get("grids") or [] if x.get("verdict") in ("match", "possible")), None)
+        if gm.get("status") in ("match", "possible") and top:
+            b = top["best"]
+            t.append(tile("Mains grid (ENF)", e(top["grid_name"]),
+                          f"{e(b['start_utc'][:16].replace('T', ' '))} UTC" + (" (possible)" if top["verdict"] == "possible" else ""),
+                          "good"))
+        else:
+            t.append(tile("Mains grid (ENF)", f"{g} Hz" if g in (50, 60) else e(str(g or "–").capitalize()),
+                          f"confidence {_pct(enf.get('confidence'))}" if g in (50, 60) else "no usable hum",
+                          "good" if g in (50, 60) else "muted"))
     if sp.get("status") == "ok":
         t.append(tile("Spoken language", e((sp.get("language") or "–").upper()),
                       f"p = {_num(sp.get('language_probability'), 2)}" if sp.get("language_probability") else ""))
@@ -319,12 +327,50 @@ def _enf(report, d, out_dir) -> str:
         out.append(f"<p class='sub'>ENF track: mean {_num(tr.get('mean_hz'), 3)} Hz, σ {_num(tr.get('std_hz'), 4)} Hz, "
                    f"range {_num(tr.get('min_hz'), 3)}–{_num(tr.get('max_hz'), 3)} Hz"
                    + (f", {'reliable' if q.get('reliable') else 'unreliable'}" if q else "") + ".</p>")
+    out.append(_grid_match(x.get("grid_match"), report, out_dir))
     rc = x.get("reference_correlation") or {}
     if rc.get("status") == "ok" or rc.get("best_r") is not None:
         out.append(f"<h3>Reference correlation</h3><p>Best r = <b>{_num(rc.get('best_r'), 3)}</b>"
                    f" (margin over runner-up {_num(rc.get('margin_r'), 3)}) at {e(rc.get('best_time') or rc.get('best_offset_s'))}.</p>")
     out.append(figure(_spec(report, out_dir, "enf"), "ENF zoom: spectrum around the mains frequencies"))
     out.append(figure(_spec(report, out_dir, "enf_track"), "ENF track over time"))
+    return "".join(out)
+
+
+VERDICT_LABEL = {"match": "Match", "possible": "Possible", "ambiguous": "Ambiguous", "too_short": "Too short",
+                 "too_noisy": "Too noisy", "no_match": "No match", "no_data": "No data"}
+
+
+def _grid_match(gm, report, out_dir) -> str:
+    """'When and where' from public grid frequency logs."""
+    if not gm:
+        return ""
+    out = ["<h3>When and where: grid frequency logs</h3>"]
+    if not gm.get("grids"):
+        return "".join(out) + f"<p class='sub'>{e(gm.get('message') or gm.get('headline') or gm.get('status'))}</p>"
+    out.append(f"<p><b>{e(gm.get('headline'))}</b></p>")
+    out.append(f"<p class='sub'>Searched {e((gm.get('window_start') or '')[:16].replace('T', ' '))} to "
+               f"{e((gm.get('window_end') or '')[:16].replace('T', ' '))} UTC ({e(gm.get('window_reason'))}), "
+               f"{e(gm.get('seconds_of_hum'))} s of hum.</p>")
+    rows = []
+    for g in gm["grids"]:
+        b = g.get("best") or {}
+        when = (f"{e(b['start_utc'][:19].replace('T', ' '))} UTC<br><span class='sub'>{e(b.get('start_local', '')[11:16])} local</span>"
+                if b.get("start_utc") else "–")
+        rows.append([f"<b>{e(g['grid_name'])}</b><br><span class='sub'>{e(g.get('covers'))}</span>",
+                     e(VERDICT_LABEL.get(g.get("verdict"), g.get("verdict"))), when,
+                     f"{_num(b.get('rmse_mhz'))} mHz" if b else "–",
+                     f"×{_num(g.get('uniqueness'), 2)}" if g.get("uniqueness") is not None else "–"])
+    out.append(table(["Grid", "Verdict", "Best-fitting start", "Off by", "Next-best fits"], rows))
+    for g in gm["grids"]:
+        if g.get("explanation"):
+            out.append(f"<p class='sub'><b>{e(g['grid_name'])}:</b> {e(g['explanation'])}</p>")
+    fig = _spec(report, out_dir, "enf_match")
+    if fig:
+        out.append(figure(fig, "The recording's hum (pink) over the grid log (grey) at the best-fitting time"))
+    if gm.get("not_covered"):
+        out.append(note("Only grids with free second-by-second logs are searched (Great Britain via NESO, Nordic via "
+                        "Fingrid). Not covered: " + e(", ".join(gm["not_covered"])) + "."))
     return "".join(out)
 
 
@@ -498,7 +544,7 @@ def _source(report) -> str:
 
 
 METHODS = [
-    ("ENF mains hum", "Scores the 50 Hz and 60 Hz harmonic families, and rejects tones that are off-nominal, have inconsistent harmonics or an erratic track. A clear grid result narrows the location to the 50 Hz or 60 Hz world. Exact timing needs a reference log from the same grid."),
+    ("ENF mains hum", "Scores the 50 Hz and 60 Hz harmonic families, and rejects tones that are off-nominal, have inconsistent harmonics or an erratic track. A clear grid result narrows the location to the 50 Hz or 60 Hz world. The hum is then matched against public second-by-second grid logs (Great Britain, Nordic): a match within measurement noise that clearly beats every other time gives the grid and the recording's start time. Clips under about 1 minute cannot be timestamped, because grid frequency wanders like a random walk and short stretches fit many moments by chance."),
     ("Aircraft", "Tracks moving narrowband harmonics in 30–500 Hz. A falling frequency is a Doppler pass, and speed ≈ c·(r−1)/(r+1). ADS-B lookups only describe traffic at the time queried."),
     ("Phone tones & sirens", "Matches tone frequencies and on/off cadence to ITU-T E.180 national plans, and classifies siren sweeps and two-tone patterns. Films, TV and international calls can carry foreign tones."),
     ("Bioacoustics", "BirdNET detections, reviewed by the analyst, then GBIF occurrence records by state/province. GBIF has strong observer bias: treat it as a range filter, not a probability."),

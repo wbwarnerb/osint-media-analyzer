@@ -1,10 +1,10 @@
-"""Command-line interface: `osint-analyzier analyze|web|doctor|gbif|adsb|enf-correlate|setup-models|demo`."""
+"""Command-line interface: `osint-analyzier analyze|web|doctor|gbif|adsb|enf-correlate|enf-match|report|setup-models|demo`."""
 from __future__ import annotations
 
 import json
 import shutil
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import click
@@ -30,6 +30,8 @@ def _echo_summary(report: dict):
             msg = body.get("interpretation") or body.get("error") or body.get("install_hint") or body.get("note")
             if msg:
                 click.echo("   " + str(msg))
+            if name == "enf" and body.get("grid_match"):
+                _echo_grid_match(body["grid_match"])
     s = report.get("summary", {})
     click.secho("\nSummary: " + s.get("headline", ""), fg="cyan", bold=True)
     for h in s.get("hypotheses", [])[:5]:
@@ -44,6 +46,29 @@ def _echo_summary(report: dict):
             click.echo(f"\nClaude: {cl.get('status')} {cl.get('reason') or cl.get('error') or cl.get('raw', '')[:300]}")
     if report.get("errors"):
         click.secho(f"\nDetector errors: {report['errors']}", fg="red")
+
+
+def _echo_grid_match(gm: dict):
+    st = gm.get("status")
+    color = {"match": "green", "possible": "green"}.get(st, "yellow")
+    click.secho(f"   Grid logs: {gm.get('headline') or gm.get('message') or st}", fg=color)
+    if gm.get("window_start"):
+        click.echo(f"     searched {gm['window_start'][:16]} → {gm['window_end'][:16]} UTC ({gm.get('window_reason')})")
+    for g in gm.get("grids") or []:
+        b = g.get("best") or {}
+        fit = f"best {b['start_utc'][:19]} UTC, off by {b['rmse_mhz']} mHz, next-best ×{g.get('uniqueness')}" if b else ""
+        click.echo(f"     {g['grid_name']}: {g.get('verdict')}  {fit}")
+        if g.get("explanation"):
+            click.secho(f"       {g['explanation']}", fg="bright_black")
+
+
+def _parse_day(v, end=False):
+    if not v:
+        return None
+    dt = datetime.fromisoformat(v.replace("Z", "+00:00"))
+    if len(v) == 10 and end:
+        dt += timedelta(days=1)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
 @click.group()
@@ -79,12 +104,19 @@ def main():
 @click.option("--offline", is_flag=True, help="Never download models (use cached weights only).")
 @click.option("--enf-reference", type=click.Path(exists=True, dir_okay=False),
               help="Reference ENF CSV (timestamp,frequency) to cross-correlate against.")
+@click.option("--enf-match/--no-enf-match", default=True, show_default=True,
+              help="Search public grid frequency logs (GB, Nordic) for when and where the hum matches. Downloads ~70 MB a month, cached.")
+@click.option("--enf-grid", "enf_grids", multiple=True, type=click.Choice(["gb", "nordic"]),
+              help="Only search these grids (repeatable). Default: every grid with the hum's nominal frequency.")
+@click.option("--enf-from", help="Start of the date range to search (YYYY-MM-DD or ISO time, UTC). "
+              "Default: 30 days before the upload date, or ±2 days around the file's recording time.")
+@click.option("--enf-to", help="End of the date range to search (inclusive day, UTC).")
 @click.option("--claude", is_flag=True, help="Send structured findings (never audio) to Claude for ranked hypotheses.")
 @click.option("--claude-model", help="Override Claude model id.")
 @click.option("--quiet", is_flag=True)
 def analyze(media, url, start_s, duration_s, out_json, out_html, out_pdf, work_dir, detectors, sr, lat, lon, radius_km, adsb, adsb_time, recorded_at,
-            species, month, no_birdnet, no_gbif, whisper_model, language, offline, enf_reference, claude,
-            claude_model, quiet):
+            species, month, no_birdnet, no_gbif, whisper_model, language, offline, enf_reference, enf_match,
+            enf_grids, enf_from, enf_to, claude, claude_model, quiet):
     """Analyse a video or audio file for geolocation clues."""
     if bool(media) == bool(url):
         raise click.UsageError("Give exactly one input: a MEDIA file path or --url <YouTube or Instagram link>.")
@@ -110,7 +142,11 @@ def analyze(media, url, start_s, duration_s, out_json, out_html, out_pdf, work_d
                    radius_km=radius_km, adsb=adsb, adsb_time=adsb_time, recording_start=rec, species=list(species),
                    month=month, use_birdnet=not no_birdnet, gbif=not no_gbif, whisper_model=whisper_model,
                    language=language, allow_model_download=not offline, enf_reference_csv=enf_reference,
-                   claude=claude, claude_model=claude_model, start_s=start_s, duration_s=duration_s)
+                   claude=claude, claude_model=claude_model, start_s=start_s, duration_s=duration_s,
+                   enf_grid_match=enf_match, enf_grids=list(enf_grids), enf_from=_parse_day(enf_from),
+                   enf_to=_parse_day(enf_to, end=True))
+    if bool(opts.enf_from) != bool(opts.enf_to):
+        raise click.UsageError("Give both --enf-from and --enf-to, or neither.")
     progress = None if quiet else (lambda m: click.secho(f"… {m}", fg="bright_black", err=True))
     try:
         from .instagram import is_instagram_url
@@ -270,6 +306,34 @@ def enf_correlate(report_json, reference_csv, force):
     if not tr:
         raise click.ClickException("Report has no ENF track")
     click.echo(json.dumps(enf.correlate_reference_csv(tr, reference_csv, force=force), indent=2))
+
+
+@main.command("enf-match")
+@click.argument("run_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--from", "date_from", help="Start date (YYYY-MM-DD or ISO time, UTC). Default: from the run's dates.")
+@click.option("--to", "date_to", help="End date (inclusive day, UTC).")
+@click.option("--grid", "grids", multiple=True, type=click.Choice(["gb", "nordic"]), help="Grids to search (repeatable).")
+@click.option("--offline", is_flag=True, help="Only use grid logs already cached; never download.")
+def enf_match_cmd(run_dir, date_from, date_to, grids, offline):
+    """Search GB/Nordic grid frequency logs for a saved run's mains hum, and save the result to the run."""
+    from .pipeline import run_grid_match
+    from .synthesis import heuristic_summary
+
+    run = Path(run_dir)
+    rep = json.loads((run / "report.json").read_text())
+    if not ((rep.get("detectors") or {}).get("enf") or {}).get("track"):
+        raise click.ClickException("This run has no ENF track (no mains hum was analysed).")
+    start, end = _parse_day(date_from), _parse_day(date_to, end=True)
+    if bool(start) != bool(end):
+        raise click.UsageError("Give both --from and --to, or neither.")
+    res = run_grid_match(rep, run, grids=list(grids) or None, start=start, end=end,
+                         progress=lambda m: click.secho(f"… {m}", fg="bright_black", err=True),
+                         allow_download=not offline)
+    rep["detectors"]["enf"]["grid_match"] = res
+    rep["summary"] = heuristic_summary(rep)
+    (run / "report.json").write_text(json.dumps(rep, indent=2, default=str))
+    _echo_grid_match(res)
+    click.echo(f"Saved to {run / 'report.json'}. Re-render the report with: osint-analyzier report {run}")
 
 
 @main.command()

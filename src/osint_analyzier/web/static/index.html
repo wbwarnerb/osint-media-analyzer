@@ -79,12 +79,15 @@
           <select id="wmodel"><option>tiny</option><option selected>base</option><option>small</option><option>medium</option><option>large-v3</option></select>
         </label>
         <label class="field">ENF reference CSV (optional) <input type="file" id="enfref" accept=".csv,text/csv"></label>
+        <label class="field">Grid-log search from (UTC, optional) <input id="enffrom" type="date"></label>
+        <label class="field">…to <input id="enfto" type="date"></label>
         <div class="field">Options
           <div class="checks">
             <label><input type="checkbox" id="adsb"> Query ADS-B near lat/lon</label>
             <label><input type="checkbox" id="birdnet" checked> BirdNET</label>
             <label><input type="checkbox" id="gbif" checked> GBIF</label>
             <label><input type="checkbox" id="claude"> Claude synthesis</label>
+            <label title="Downloads public GB (NESO) and Nordic (Fingrid) frequency logs, ~70 MB a month, cached"><input type="checkbox" id="enfmatch" checked> Match hum to grid logs</label>
           </div>
         </div>
       </div>

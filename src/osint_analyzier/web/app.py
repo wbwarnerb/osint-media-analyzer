@@ -11,7 +11,7 @@ import re
 import threading
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -23,6 +23,7 @@ from .. import __version__, synthesis, visuals
 from ..detectors import adsb as adsb_mod
 from ..detectors import bioacoustics as bio_mod
 from ..detectors import enf as enf_mod
+from ..detectors import enf_grids as enf_mod_grids
 from ..detectors import gbif as gbif_mod
 from ..instagram import is_instagram_url, parse_instagram_url
 from ..pipeline import DETECTORS, Options, analyze, analyze_instagram, analyze_url, capabilities
@@ -77,8 +78,21 @@ def _f(v, cast=float):
         raise HTTPException(422, f"Invalid number: {v!r}")
 
 
+def _day(v: str, end: bool = False, field: str = "date"):
+    """A YYYY-MM-DD (whole day) or ISO time from a form field, as an aware UTC datetime."""
+    if not v:
+        return None
+    try:
+        dt = datetime.fromisoformat(v.strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(422, f"{field} must be a date like 2026-11-24")
+    if len(v.strip()) == 10 and end:
+        dt += timedelta(days=1)
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
 def _opts(detectors, lat, lon, radius_km, adsb, species, month, recorded_at, whisper_model, language,
-          use_birdnet, gbif, claude, start_s, duration_s) -> Options:
+          use_birdnet, gbif, claude, start_s, duration_s, enf_match=True, enf_from="", enf_to="") -> Options:
     rec = None
     if recorded_at:
         try:
@@ -91,7 +105,9 @@ def _opts(detectors, lat, lon, radius_km, adsb, species, month, recorded_at, whi
     return Options(detectors=dets, lat=_f(lat), lon=_f(lon), radius_km=_f(radius_km) or 40.0, adsb=adsb,
                    recording_start=rec, species=[s.strip() for s in re.split(r"[,\n;]", species) if s.strip()],
                    month=_f(month, int), whisper_model=whisper_model or "base", language=language or None,
-                   use_birdnet=use_birdnet, gbif=gbif, claude=claude, start_s=_f(start_s), duration_s=_f(duration_s))
+                   use_birdnet=use_birdnet, gbif=gbif, claude=claude, start_s=_f(start_s), duration_s=_f(duration_s),
+                   enf_grid_match=enf_match, enf_from=_day(enf_from, field="enf_from"),
+                   enf_to=_day(enf_to, end=True, field="enf_to"))
 
 
 def _start_job(label: str, jdir: Path, runner) -> str:
@@ -164,13 +180,14 @@ async def api_analyze(
     recorded_at: str = Form(""), whisper_model: str = Form("base"), language: str = Form(""),
     use_birdnet: bool = Form(True), gbif: bool = Form(True), claude: bool = Form(False),
     start_s: str = Form(""), duration_s: str = Form(""),
+    enf_match: bool = Form(True), enf_from: str = Form(""), enf_to: str = Form(""),
 ):
     name = file.filename or "upload.bin"
     ext = Path(name).suffix.lower()
     if ext not in ALLOWED_EXT:
         raise HTTPException(415, f"Unsupported file type '{ext or name}'. Allowed: {', '.join(sorted(ALLOWED_EXT))}")
     opts = _opts(detectors, lat, lon, radius_km, adsb, species, month, recorded_at, whisper_model, language,
-                 use_birdnet, gbif, claude, start_s, duration_s)
+                 use_birdnet, gbif, claude, start_s, duration_s, enf_match, enf_from, enf_to)
     jdir = _new_run_dir()
     src = jdir / ("input_" + re.sub(r"[^A-Za-z0-9._-]", "_", name)[:120])
     try:
@@ -198,13 +215,14 @@ async def api_analyze_url(
     recorded_at: str = Form(""), whisper_model: str = Form("base"), language: str = Form(""),
     use_birdnet: bool = Form(True), gbif: bool = Form(True), claude: bool = Form(False),
     start_s: str = Form(""), duration_s: str = Form(""),
+    enf_match: bool = Form(True), enf_from: str = Form(""), enf_to: str = Form(""),
 ):
     try:
         parsed = parse_instagram_url(url) if is_instagram_url(url) else parse_youtube_url(url)
     except YouTubeError as e:
         raise HTTPException(400, str(e))
     opts = _opts(detectors, lat, lon, radius_km, adsb, species, month, recorded_at, whisper_model, language,
-                 use_birdnet, gbif, claude, start_s, duration_s)
+                 use_birdnet, gbif, claude, start_s, duration_s, enf_match, enf_from, enf_to)
     jdir = _new_run_dir()
     if enf_reference is not None and enf_reference.filename:
         ref = jdir / "enf_reference.csv"
@@ -645,6 +663,28 @@ def _persist(j: dict) -> None:
         _LIST_CACHE.pop(str(j["dir"]), None)
     except OSError:
         pass
+
+
+@app.post("/api/runs/{run_id}/enf-match")
+def api_enf_match(run_id: str, start: str = Form(""), end: str = Form(""), grids: str = Form("")):
+    """Search the GB/Nordic grid logs for this run's hum (downloads and caches the months needed)."""
+    from ..pipeline import run_grid_match
+
+    j = _job(run_id)
+    rep = j.get("report") or {}
+    if not ((rep.get("detectors") or {}).get("enf") or {}).get("track"):
+        raise HTTPException(409, "No ENF track for this run")
+    s_dt, e_dt = _day(start, field="start"), _day(end, end=True, field="end")
+    if bool(s_dt) != bool(e_dt):
+        raise HTTPException(422, "Give both a start and an end date, or neither")
+    if s_dt and e_dt <= s_dt:
+        raise HTTPException(422, "The end date must be after the start date")
+    gl = [g for g in re.split(r"[,\s]+", grids) if g in enf_mod_grids.GRIDS] or None
+    res = run_grid_match(rep, j["dir"], grids=gl, start=s_dt, end=e_dt)
+    rep["detectors"]["enf"]["grid_match"] = res
+    rep["summary"] = synthesis.heuristic_summary(rep)
+    _persist(j)
+    return {"grid_match": res, "summary": rep["summary"], "spectrograms": rep.get("spectrograms")}
 
 
 @app.post("/api/runs/{run_id}/enf-reference")

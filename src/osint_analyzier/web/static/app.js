@@ -91,6 +91,7 @@ function buildForm() {
   fd.append("adsb", $("#adsb").checked); fd.append("use_birdnet", $("#birdnet").checked);
   fd.append("gbif", $("#gbif").checked); fd.append("claude", $("#claude").checked);
   const ref = $("#enfref").files[0]; if (ref) fd.append("enf_reference", ref);
+  fd.append("enf_match", $("#enfmatch").checked); add("enf_from", "#enffrom"); add("enf_to", "#enfto");
   return fd;
 }
 
@@ -382,9 +383,32 @@ function renderENF(e) {
     <p>${esc(e.interpretation)}</p>${(e.warnings || []).map((w) => `<p class="small muted">⚠ ${esc(w)}</p>`).join("")}${regions.length ? `<p class="small muted">Grid regions: ${esc(regions.slice(0, 12).join(", "))}</p>` : ""}
     ${tr.times ? '<canvas id="enfcanvas" width="1000" height="200"></canvas>' : ""}
     <details><summary>Harmonic table</summary><table><tr><th>Family</th><th>k</th><th>Hz</th><th>Peak</th><th>SNR dB</th></tr>${hrow("50")}${hrow("60")}</table></details>
+    <h2 style="margin-top:.8rem">When and where: grid-log match</h2>
+    <div id="gridout">${gridHtml(e.grid_match)}</div>
+    ${tr.times && [50, 60].includes(e.nominal_frequency) ? `<div class="inline"><span class="muted small">Search UTC dates</span>
+      <input type="date" id="gmfrom" value="${esc(((e.grid_match || {}).window_start || "").slice(0, 10))}">
+      <input type="date" id="gmto" value="${esc(((e.grid_match || {}).window_end || "").slice(0, 10))}">
+      <label class="small"><input type="checkbox" class="gmgrid" value="gb" checked> GB</label>
+      <label class="small"><input type="checkbox" class="gmgrid" value="nordic" checked> Nordic</label>
+      <button id="gmbtn" class="btn">Search grid logs</button></div>
+      <p class="small muted">Downloads public frequency logs (GB from NESO, about a month behind; Nordic from Fingrid, 2–3 months behind; ~70 MB a month, cached). Only the month is requested; nothing about the recording leaves this computer.</p>` : ""}
     <div id="enfrefout">${e.reference_correlation ? refHtml(e.reference_correlation) : ""}</div>
     <div class="inline"><span class="muted small">Reference ENF CSV (timestamp,frequency):</span><input type="file" id="enfref2" accept=".csv"></div>`;
   if (tr.times) drawLine($("#enfcanvas"), tr.times, tr.freqs);
+  drawGridOverlay(e.grid_match);
+  const gm = $("#gmbtn");
+  if (gm) gm.addEventListener("click", async () => {
+    const fd = new FormData(); fd.append("start", $("#gmfrom").value); fd.append("end", $("#gmto").value);
+    fd.append("grids", $$(".gmgrid:checked").map((x) => x.value).join(","));
+    gm.disabled = true; const old = gm.textContent; gm.textContent = "Searching… (first run downloads the logs)";
+    try {
+      const r = await api(runUrl("/enf-match"), { method: "POST", body: fd });
+      e.grid_match = r.grid_match; $("#gridout").innerHTML = gridHtml(r.grid_match); drawGridOverlay(r.grid_match);
+      if (r.summary) { REPORT.summary = r.summary; renderSummary(REPORT); }
+      if (r.spectrograms) REPORT.spectrograms = r.spectrograms;
+    } catch (err) { $("#gridout").innerHTML = `<p class="err small">${esc(err.message)}</p>`; }
+    finally { gm.disabled = false; gm.textContent = old; }
+  });
   $("#enfref2").addEventListener("change", async (ev) => {
     if (!ev.target.files[0]) return;
     const fd = new FormData(); fd.append("file", ev.target.files[0]);
@@ -397,17 +421,45 @@ const refHtml = (r) => r.status !== "ok" ? `<p class="muted small">${esc(r.messa
   (r.margin_r != null ? `<p class="small muted">Margin over runner-up: ${r.margin_r}</p>` : "") +
   (r.warnings || []).map((w) => `<p class="small muted">⚠ ${esc(w)}</p>`).join("");
 
-function drawLine(cv, xs, ys) {
+const VERDICT = { match: ["good", "Match"], possible: ["good", "Possible"], ambiguous: ["warn", "Ambiguous"],
+  too_short: ["warn", "Too short"], too_noisy: ["warn", "Too noisy"], no_match: ["muted", "No match"], no_data: ["muted", "No data"] };
+function gridHtml(gm) {
+  if (!gm) return '<p class="muted small">Not searched yet.</p>';
+  if (!gm.grids) return `<p class="muted small">${esc(gm.message || gm.headline || gm.status)}</p>`;
+  const rows = gm.grids.map((g) => {
+    const b = g.best || {}, [cls, lab] = VERDICT[g.verdict] || ["muted", g.verdict];
+    return `<tr><td><b>${esc(g.grid_name)}</b><div class="small muted">${esc(g.covers)}</div></td><td><span class="vchip ${cls}">${lab}</span></td>
+      <td>${b.start_utc ? `${esc(b.start_utc.slice(0, 19).replace("T", " "))} UTC<div class="small muted">${esc((b.start_local || "").slice(11, 16))} local</div>` : "–"}</td>
+      <td>${b.rmse_mhz != null ? `${b.rmse_mhz} mHz` : "–"}</td><td>${g.uniqueness != null ? `×${g.uniqueness}` : "–"}</td></tr>
+      <tr><td colspan="5" class="small muted">${esc(g.explanation || g.message || "")}${(g.notes || []).length && g.verdict !== "no_data" ? ` <i>(${esc(g.notes.join("; "))})</i>` : ""}</td></tr>`;
+  }).join("");
+  const vg = gm.grids.find((g) => g.variability && g.variability.percentile != null), v = vg && vg.variability;
+  return `<p><b>${esc(gm.headline)}</b></p>
+    <p class="small muted">Searched ${esc((gm.window_start || "").slice(0, 16).replace("T", " "))} → ${esc((gm.window_end || "").slice(0, 16).replace("T", " "))} UTC (${esc(gm.window_reason || "")}) · ${gm.seconds_of_hum} s of hum</p>
+    <table><tr><th>Grid</th><th>Verdict</th><th>Best-fitting start</th><th>Off by</th><th>Next-best fits</th></tr>${rows}</table>
+    ${v ? `<p class="small muted">Swing check: the hum moves ${num(v.clip_swing_noise_adjusted_hz * 1000, 0)} mHz over the clip; the ${esc(vg.grid_name)} grid's median swing over that length is ${num(v.grid_median_swing_hz * 1000, 0)} mHz (the clip is at its ${num(v.percentile, 0)}th percentile). A weak hint only.</p>` : ""}
+    ${gm.grids.some((g) => g.overlay && ["match", "possible"].includes(g.verdict)) ? '<canvas id="gridcanvas" width="1000" height="200"></canvas><p class="small muted"><span style="color:#ff6b9a">━</span> this recording &nbsp; <span style="color:#9aa5b5">━</span> grid log at the best-fitting time</p>' : ""}
+    ${(gm.not_covered || []).length ? `<p class="small muted">Not covered (no free second-by-second log): ${esc(gm.not_covered.join(", "))}. Upload a reference CSV below for those.</p>` : ""}`;
+}
+function drawGridOverlay(gm) {
+  const cv = $("#gridcanvas"); if (!cv || !gm || !gm.grids) return;
+  const g = gm.grids.find((x) => x.overlay && ["match", "possible"].includes(x.verdict)); if (!g) return;
+  const o = g.overlay, all = o.clip.concat(o.reference), rg = [Math.min(...all), Math.max(...all)];
+  drawLine(cv, o.t, o.reference, { color: "#9aa5b5", width: 4, range: rg });
+  drawLine(cv, o.t, o.clip, { color: "#ff6b9a", width: 1.6, range: rg, keep: true });
+}
+
+function drawLine(cv, xs, ys, o = {}) {
   const ctx = cv.getContext("2d"), W = cv.width, H = cv.height, p = 40;
-  ctx.clearRect(0, 0, W, H);
-  const x0 = xs[0], x1 = xs[xs.length - 1]; let y0 = Math.min(...ys), y1 = Math.max(...ys);
+  if (!o.keep) ctx.clearRect(0, 0, W, H);
+  const x0 = xs[0], x1 = xs[xs.length - 1]; let [y0, y1] = o.range || [Math.min(...ys), Math.max(...ys)];
   if (y1 - y0 < 1e-3) { y0 -= 0.01; y1 += 0.01; }
   const X = (x) => p + ((x - x0) / (x1 - x0 || 1)) * (W - 2 * p), Y = (y) => H - p / 1.5 - ((y - y0) / (y1 - y0)) * (H - 1.5 * p);
-  ctx.strokeStyle = "#2a3242"; ctx.fillStyle = "#8a94a8"; ctx.font = "11px sans-serif";
-  for (let i = 0; i <= 4; i++) { const yy = y0 + (i / 4) * (y1 - y0); ctx.beginPath(); ctx.moveTo(p, Y(yy)); ctx.lineTo(W - p, Y(yy)); ctx.stroke(); ctx.fillText(yy.toFixed(3), 0, Y(yy) + 3); }
-  ctx.strokeStyle = "#5fb4ff"; ctx.lineWidth = 1.6; ctx.beginPath();
+  ctx.strokeStyle = "#2a3242"; ctx.fillStyle = "#8a94a8"; ctx.font = "11px sans-serif"; ctx.lineWidth = 1;
+  if (!o.keep) for (let i = 0; i <= 4; i++) { const yy = y0 + (i / 4) * (y1 - y0); ctx.beginPath(); ctx.moveTo(p, Y(yy)); ctx.lineTo(W - p, Y(yy)); ctx.stroke(); ctx.fillText(yy.toFixed(3), 0, Y(yy) + 3); }
+  ctx.strokeStyle = o.color || "#5fb4ff"; ctx.lineWidth = o.width || 1.6; ctx.beginPath();
   xs.forEach((x, i) => (i ? ctx.lineTo(X(x), Y(ys[i])) : ctx.moveTo(X(x), Y(ys[i])))); ctx.stroke();
-  ctx.fillText(`${x0.toFixed(0)} s`, p, H - 4); ctx.fillText(`${x1.toFixed(0)} s`, W - p - 30, H - 4);
+  if (!o.keep) { ctx.fillText(`${x0.toFixed(0)} s`, p, H - 4); ctx.fillText(`${x1.toFixed(0)} s`, W - p - 30, H - 4); }
 }
 
 function renderAircraft(a, adsb) {
