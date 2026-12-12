@@ -59,6 +59,7 @@ def main():
 @click.option("--duration", "duration_s", type=float, help="Analyse only this many seconds.")
 @click.option("--out", "out_json", type=click.Path(dir_okay=False), help="Write report JSON here.")
 @click.option("--html", "out_html", type=click.Path(dir_okay=False), help="Write standalone HTML report here.")
+@click.option("--pdf", "out_pdf", type=click.Path(dir_okay=False), help="Write the report as PDF here (needs Chrome/Chromium/Edge).")
 @click.option("--work-dir", type=click.Path(file_okay=False), help="Where to put audio.wav + spectrogram PNGs "
               "(default: runs/<name>-<timestamp>).")
 @click.option("--detectors", default=",".join(DETECTORS), show_default=True, help="Comma-separated subset.")
@@ -81,7 +82,7 @@ def main():
 @click.option("--claude", is_flag=True, help="Send structured findings (never audio) to Claude for ranked hypotheses.")
 @click.option("--claude-model", help="Override Claude model id.")
 @click.option("--quiet", is_flag=True)
-def analyze(media, url, start_s, duration_s, out_json, out_html, work_dir, detectors, sr, lat, lon, radius_km, adsb, adsb_time, recorded_at,
+def analyze(media, url, start_s, duration_s, out_json, out_html, out_pdf, work_dir, detectors, sr, lat, lon, radius_km, adsb, adsb_time, recorded_at,
             species, month, no_birdnet, no_gbif, whisper_model, language, offline, enf_reference, claude,
             claude_model, quiet):
     """Analyse a video or audio file for geolocation clues."""
@@ -122,10 +123,16 @@ def analyze(media, url, start_s, duration_s, out_json, out_html, work_dir, detec
         raise
     if out_json:
         Path(out_json).write_text(json.dumps(report, indent=2, default=str))
-    if out_html:
-        from .report import render_html
+    if out_html or out_pdf:
+        from .report import render_html, render_pdf
 
-        render_html(report, work_dir, out_html)
+        html_path = render_html(report, work_dir, out_html or Path(work_dir) / "report.html")
+        if out_pdf:
+            try:
+                render_pdf(html_path, out_pdf)
+            except RuntimeError as e:
+                click.secho(f"PDF not written: {e}", fg="yellow")
+                out_pdf = None
     if not quiet:
         _echo_summary(report)
         click.echo(f"\nArtifacts: {Path(work_dir).resolve()}")
@@ -133,6 +140,8 @@ def analyze(media, url, start_s, duration_s, out_json, out_html, work_dir, detec
             click.echo(f"JSON: {Path(out_json).resolve()}")
         if out_html:
             click.echo(f"HTML: {Path(out_html).resolve()}")
+        if out_pdf:
+            click.echo(f"PDF:  {Path(out_pdf).resolve()}")
 
 
 @main.command()
@@ -174,6 +183,27 @@ def doctor():
     click.echo(f"BirdNET        {ok(caps['birdnet'])}  {bn_hint}")
     click.echo(f"Whisper        {ok(caps['speech_backend'])}  {sp_hint}")
     click.echo(f"Claude         {ok(caps['claude_backend'])}  {cl_hint}")
+
+
+@main.command("report")
+@click.argument("run_dir", type=click.Path(exists=True, file_okay=False))
+@click.option("--html", "out_html", type=click.Path(dir_okay=False), help="HTML output (default: RUN_DIR/report.html).")
+@click.option("--pdf", "out_pdf", type=click.Path(dir_okay=False), help="Also write a PDF here.")
+def report_cmd(run_dir, out_html, out_pdf):
+    """Re-render the shareable report for an existing run folder (one containing report.json)."""
+    from .report import render_html, render_pdf
+
+    rp = Path(run_dir) / "report.json"
+    if not rp.exists():
+        raise click.ClickException(f"No report.json in {run_dir}")
+    rep = json.loads(rp.read_text())
+    html_path = render_html(rep, run_dir, out_html or Path(run_dir) / "report.html")
+    click.echo(f"HTML: {Path(html_path).resolve()}")
+    if out_pdf:
+        try:
+            click.echo(f"PDF:  {render_pdf(html_path, out_pdf)}")
+        except RuntimeError as e:
+            raise click.ClickException(str(e))
 
 
 @main.command("setup-models")

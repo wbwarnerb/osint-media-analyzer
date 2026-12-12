@@ -27,7 +27,8 @@ def test_full_pipeline(synth_60, tmp_path):
     assert (tmp_path / "run" / "report.json").exists()
     assert "60 Hz" in rep["summary"]["headline"]
     html = render_html(rep, tmp_path / "run", tmp_path / "r.html")
-    assert "data:image/png;base64" in html.read_text()
+    text = html.read_text()
+    assert text.count("data:image/") >= 4 and "Electrical network frequency" in text and "Appendix B" in text
 
 
 def test_claude_skipped_without_key(synth_60, tmp_path):

@@ -190,6 +190,37 @@ IMAGE_MEDIA = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
 CLAUDE_API_TIMEOUT = 180
 
 
+# Variables that re-point the claude CLI at another endpoint or credential (e.g. a local Ollama gateway left
+# over in a shell). They override the user's claude.ai login, so they are removed from the CLI's environment
+# unless OSINT_CLAUDE_CLI_KEEP_ENV=1 (for people who really do route Claude Code through a gateway).
+CLI_OVERRIDE_VARS = ("ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_MODEL",
+                     "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                     "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_CUSTOM_HEADERS")
+
+
+def cli_env() -> tuple[dict, list[str]]:
+    """Environment for the claude CLI, and the names of the override variables that were dropped."""
+    env = dict(os.environ)
+    if os.getenv("OSINT_CLAUDE_CLI_KEEP_ENV", "0") == "1":
+        return env, []
+    dropped = [k for k in CLI_OVERRIDE_VARS if k in env]
+    for k in dropped:
+        env.pop(k)
+    return env, dropped
+
+
+def _cli_error(proc) -> str:
+    """The useful part of a failed CLI run: the JSON result if any, else stderr minus warning banners."""
+    try:
+        env = json.loads(proc.stdout)
+        if isinstance(env, dict) and env.get("result"):
+            return str(env["result"])
+    except (json.JSONDecodeError, TypeError):
+        pass
+    lines = [ln for ln in (proc.stderr or "").splitlines() if ln.strip() and not ln.lstrip().startswith("⚠")]
+    return "\n".join(lines) or (proc.stdout or proc.stderr or "").strip()
+
+
 def claude_cli_path() -> str | None:
     """Path of the local Claude Code CLI, or None (set OSINT_DISABLE_CLAUDE_CLI=1 to ignore it)."""
     if os.getenv("OSINT_DISABLE_CLAUDE_CLI", "0") == "1":
@@ -209,7 +240,8 @@ def claude_backend() -> str | None:
 def claude_info() -> dict:
     b = claude_backend()
     return {"backend": b, "ready": b is not None,
-            "detail": ("ANTHROPIC_API_KEY" if b == "api" else claude_cli_path() if b == "cli" else None)}
+            "detail": ("ANTHROPIC_API_KEY" if b == "api" else claude_cli_path() if b == "cli" else None),
+            "cli_ignored_env": cli_env()[1] if b == "cli" else []}
 
 
 def run_claude_cli(prompt: str, model: str | None = None, timeout: float | None = None,
@@ -234,17 +266,19 @@ def run_claude_cli(prompt: str, model: str | None = None, timeout: float | None 
     if model:
         cmd += ["--model", model]
     timeout = timeout or CLAUDE_CLI_TIMEOUT
+    env, _dropped = cli_env()
     try:
         proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
-                              cwd=str(read_dir) if read_dir else tempfile.gettempdir())
+                              cwd=str(read_dir) if read_dir else tempfile.gettempdir(), env=env)
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"claude CLI did not answer within {timeout:.0f}s "
                            "(try `claude -p hi < /dev/null` in a terminal, or set ANTHROPIC_API_KEY)") from None
     except OSError as e:
         raise RuntimeError(f"could not run claude CLI: {e}") from e
     if proc.returncode != 0:
-        raise RuntimeError(f"claude CLI failed (exit {proc.returncode}): "
-                           f"{(proc.stderr or proc.stdout).strip()[:400]}")
+        raise RuntimeError(f"claude CLI failed (exit {proc.returncode}): {_cli_error(proc).strip()[:400]}"
+                           + (" — if it mentions login, run `claude` once in a terminal to sign in" if
+                              "log" in _cli_error(proc).lower() else ""))
     try:
         env = json.loads(proc.stdout)
     except json.JSONDecodeError:

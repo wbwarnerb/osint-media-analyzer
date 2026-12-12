@@ -44,7 +44,8 @@ export OPENSKY_CLIENT_ID=... OPENSKY_CLIENT_SECRET=...   # optional: historical 
 ## CLI
 
 ```bash
-osint-analyzier analyze video.mp4 --out report.json --html report.html
+osint-analyzier analyze video.mp4 --out report.json --html report.html --pdf report.pdf
+osint-analyzier report runs/<run-id> --pdf share.pdf   # re-render the report for a saved run
 osint-analyzier analyze video.mp4 --lat 47.45 --lon -122.31 --radius-km 30 --adsb     # + live ADS-B correlation
 osint-analyzier analyze clip.mov --species "Turdus merula" --month 5                   # manual GBIF range check
 osint-analyzier analyze clip.mov --enf-reference grid_log.csv                           # ENF timestamp matching
@@ -79,10 +80,14 @@ A dark-mode analysis workstation with:
 - **Live job status** (queued → downloading → analysing) with a progress log.
 - **Audio player** for the analysed audio. Every ▶ timestamp (aircraft passes, BirdNET detections, bird-band chirps, transcript segments) seeks and plays from there; clicking the spectrogram also seeks, and a playhead follows playback.
 - **Spectrogram viewer** (full / ENF zoom / ENF track / aircraft 20–500 Hz / bird band) with scroll-zoom, drag-pan and a time/frequency cursor readout.
-- Panels for the geolocation summary, **Claude synthesis** (run / re-run on any saved run), **YouTube metadata** (clearly labelled as supplied by YouTube, not derived from audio), ENF, Aircraft + ADS-B, Bioacoustics + GBIF, and Speech + clues; **Download JSON** / **Open HTML report**.
+- Panels for the geolocation summary, **Claude synthesis** (run / re-run on any saved run), **YouTube metadata** (clearly labelled as supplied by YouTube, not derived from audio), ENF, Aircraft + ADS-B, Bioacoustics + GBIF, and Speech + clues; **📄 Open report** / **⬇ PDF** / **⬇ HTML** / **⬇ JSON**.
+
+### Shareable report
+
+The report is a single self-contained HTML file: spectrograms, the ENF track and every screengrab or video frame are embedded, so it can be emailed or attached as one file. It opens with a bottom-line summary and headline tiles, then the ranked hypotheses, Claude synthesis, visual geolocation (images, clues, OSM candidates with Street View/Mapillary links), speech, wildlife, tones/sirens, aircraft, ENF, the full spectrogram and the source, with the transcript (plus English translation) and methods in appendices. Large spectrograms are re-encoded as JPEG to keep the file to a few MB. PDF export prints the same page with a local headless Chrome, Chromium or Edge using a throwaway profile; set `OSINT_CHROME` to choose the browser. Without one, use the report's **Print / Save as PDF** button.
 - **Recent runs** sidebar (everything saved in `runs/`, including CLI runs).
 
-Web API (all under `/api`): `POST /analyze` (multipart file), `POST /analyze-url` (form `url`), `GET /runs`, `/runs/{id}`, `/runs/{id}/status`, `/runs/{id}/audio`, `/runs/{id}/report.html`, `/runs/{id}/files/{name}`, `POST /runs/{id}/claude`, `/capabilities`.
+Web API (all under `/api`): `POST /analyze` (multipart file), `POST /analyze-url` (form `url`), `GET /runs`, `/runs/{id}`, `/runs/{id}/status`, `/runs/{id}/audio`, `/runs/{id}/report.html` (`?download=1` to save), `/runs/{id}/report.pdf`, `/runs/{id}/files/{name}`, `POST /runs/{id}/claude`, `/capabilities`.
 
 ## How the detectors work and their limits
 
@@ -111,7 +116,7 @@ src/osint_analyzier/
   synthetic.py        synthetic test signals
   pipeline.py         orchestration -> report.json
   synthesis.py        rule-based summary + optional Claude synthesis
-  report.py           standalone HTML report
+  report.py           shareable HTML report + PDF via headless Chrome
   cli.py              click CLI
   detectors/
     enf.py            grid classification, ENF track, reference correlation

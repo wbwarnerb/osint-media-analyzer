@@ -127,3 +127,38 @@ def test_cli_json_envelope_and_error(tmp_path, monkeypatch):
     exe.write_text('#!/bin/sh\necho \'{"type":"result","is_error":true,"result":"Not logged in"}\'\n')
     with pytest.raises(RuntimeError, match="Not logged in"):
         synthesis.run_claude_cli("hi")
+
+
+def test_cli_ignores_gateway_overrides(fake_claude, monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://localhost:11434")
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "ollama")
+    seen = {}
+    real = subprocess.run
+
+    def spy(cmd, **kw):
+        seen.update(kw)
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(synthesis.subprocess, "run", spy)
+    assert synthesis.claude_synthesis({"detectors": {}})["status"] == "ok"
+    assert "ANTHROPIC_BASE_URL" not in seen["env"] and "ANTHROPIC_AUTH_TOKEN" not in seen["env"]
+    assert "PATH" in seen["env"]
+    assert synthesis.claude_info()["cli_ignored_env"] == ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN"]
+    monkeypatch.setenv("OSINT_CLAUDE_CLI_KEEP_ENV", "1")
+    assert synthesis.cli_env()[0]["ANTHROPIC_BASE_URL"] == "http://localhost:11434"
+
+
+def test_cli_failure_reports_real_error_not_warning(tmp_path, monkeypatch):
+    bindir = tmp_path / "b"
+    bindir.mkdir()
+    exe = bindir / "claude"
+    exe.write_text("#!/bin/sh\necho '⚠ claude.ai connectors are disabled because ANTHROPIC_API_KEY is set' >&2\n"
+                   "echo '{\"type\":\"result\",\"is_error\":true,\"result\":\"Invalid API key · Please run /login\"}'\nexit 1\n")
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bindir}:" + os.environ["PATH"])
+    monkeypatch.setenv("OSINT_DISABLE_CLAUDE_CLI", "0")
+    with pytest.raises(RuntimeError) as ei:
+        synthesis.run_claude_cli("hi")
+    msg = str(ei.value)
+    assert "Invalid API key" in msg and "connectors are disabled" not in msg and "sign in" in msg

@@ -147,7 +147,10 @@ def health():
 
 @app.get("/api/capabilities")
 def caps():
-    return {**capabilities(), "allowed_extensions": sorted(ALLOWED_EXT), "max_upload_mb": MAX_UPLOAD_MB}
+    from ..report import pdf_available
+
+    return {**capabilities(), "allowed_extensions": sorted(ALLOWED_EXT), "max_upload_mb": MAX_UPLOAD_MB,
+            "pdf": pdf_available()}
 
 
 # ------------------------------------------------------------------ start analyses
@@ -292,14 +295,46 @@ def get_file(run_id: str, name: str):
     return FileResponse(p)
 
 
-@app.get("/api/runs/{run_id}/report.html", response_class=HTMLResponse)
-def html_report(run_id: str):
-    j = _job(run_id)
+def _report_name(j: dict, ext: str) -> str:
+    rep = j.get("report") or {}
+    title = (rep.get("source") or {}).get("title") or (rep.get("input") or {}).get("file") or j["id"]
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", str(title)).strip("-")[:60] or "report"
+    return f"{slug}-geolocation-report.{ext}"
+
+
+def _render_report(j: dict) -> Path:
     if not j.get("report"):
         raise HTTPException(409, "run not finished")
     from ..report import render_html
 
-    return render_html(j["report"], j["dir"], Path(j["dir"]) / "report.html").read_text()
+    return render_html(j["report"], j["dir"], Path(j["dir"]) / "report.html")
+
+
+@app.get("/api/runs/{run_id}/report.html", response_class=HTMLResponse)
+def html_report(run_id: str, download: bool = False):
+    """Self-contained, printable HTML report (all images embedded). ?download=1 saves it as a file."""
+    j = _job(run_id)
+    p = _render_report(j)
+    if download:
+        return FileResponse(p, media_type="text/html", filename=_report_name(j, "html"))
+    return HTMLResponse(p.read_text())
+
+
+@app.get("/api/runs/{run_id}/report.pdf")
+def pdf_report(run_id: str):
+    """The same report as a PDF, printed by a local headless Chrome/Chromium/Edge."""
+    from ..report import pdf_available, render_pdf
+
+    j = _job(run_id)
+    if not pdf_available():
+        raise HTTPException(503, "PDF export needs Chrome, Chromium or Edge installed. Open the HTML report and use "
+                                 "Print → Save as PDF instead.")
+    html_path = _render_report(j)
+    try:
+        pdf = render_pdf(html_path, Path(j["dir"]) / "report.pdf")
+    except RuntimeError as e:
+        raise HTTPException(500, str(e))
+    return FileResponse(pdf, media_type="application/pdf", filename=_report_name(j, "pdf"))
 
 
 # ------------------------------------------------------------------ follow-up tools

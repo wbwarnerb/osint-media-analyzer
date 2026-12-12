@@ -7,6 +7,7 @@ const fmtT = (s) => { s = Math.max(0, +s || 0); const m = Math.floor(s / 60); re
 const tsLink = (t, label) => `<a href="#" class="ts" data-t="${+t || 0}" title="Play from ${fmtT(t)}">▶ ${esc(label ?? fmtT(t))}</a>`;
 const num = (x, d = 2) => (x === null || x === undefined || x === "" || isNaN(+x)) ? "–" : (+x).toFixed(d);
 
+let CAPS = null;
 let FILE = null, TAB = "file", RUN = null, REPORT = null, CURRENT = null, POLL = null;
 const view = { s: 1, x: 0, y: 0 };
 
@@ -26,6 +27,7 @@ const fileUrl = (name) => runUrl("/files/" + encodeURIComponent(name));
 async function loadCaps() {
   try {
     const c = await api("/api/capabilities");
+    CAPS = c;
     const pill = (label, ok, warn) => `<span class="pill ${ok ? "ok" : warn ? "warn" : "bad"}">${esc(label)}</span>`;
     const cl = c.claude || {};
     $("#caps").innerHTML = [
@@ -215,6 +217,9 @@ function render(rep) {
   player.style.display = imagesOnly ? "none" : ""; $(".player-card > .small.muted").style.display = imagesOnly ? "none" : "";
   if (imagesOnly) { player.removeAttribute("src"); player.load(); } else { player.src = runUrl("/audio"); player.load(); }
   $("#htmlreport").href = runUrl("/report.html");
+  $("#htmldl").href = runUrl("/report.html?download=1");
+  $("#pdfreport").href = runUrl("/report.pdf");
+  $("#pdfreport").hidden = CAPS && CAPS.pdf === false;
   $("#jsonreport").href = fileUrl("report.json"); $("#jsonreport").setAttribute("download", `${RUN}-report.json`);
   renderSummary(rep); renderSource(src); renderSpecTabs(rep);
   const d = rep.detectors || {};

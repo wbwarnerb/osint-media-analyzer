@@ -234,3 +234,58 @@ def test_frames_from_uploaded_video(client, video):
     imgs = r.json()["visuals"]["images"]
     assert [x["t"] for x in imgs] == [1.0, 2.5] and all(x["source"] == "frame" for x in imgs)
     assert c.post(f"/api/runs/{rid}/visuals/frames", json={}).status_code == 422
+
+
+# ------------------------------------------------------------------ shareable report
+
+def test_report_embeds_images_and_analysis(client, tmp_path, monkeypatch):
+    from osint_analyzier import report as report_mod
+
+    c, webapp = client
+    rid = c.post("/api/visual-runs", files=[("files", ("street.jpg", _img_bytes(gps=(40.86, -73.89), tmp=tmp_path),
+                                                       "image/jpeg"))]).json()["run_id"]
+    rep = json.loads((webapp.RUNS / rid / "report.json").read_text())
+    rep["visuals"]["analysis"] = {"status": "ok", "place_guess": {"description": "Fordham Rd, Bronx", "confidence": 0.5},
+                                  "country": [{"name": "United States", "confidence": 0.9, "why": "MUTCD sign"}],
+                                  "observations": {"text": ["APPLIANCES"], "businesses": [{"name": "P.C. Richard & Son"}]},
+                                  "verification_steps": ["Check Street View"]}
+    rep["visuals"]["osm"] = {"status": "ok", "area": {"name": "Bronx"}, "names": ["A", "B"], "radius_m": 250, "hits": {"A": 1},
+                             "candidates": [{"lat": 40.86, "lon": -73.89, "matched": 2, "of": 2, "spread_m": 6,
+                                             "members": [{"name": "A", "distance_m": 0}], "links": visuals.links(40.86, -73.89)}]}
+    (webapp.RUNS / rid / "report.json").write_text(json.dumps(rep))
+    webapp.JOBS.pop(rid, None)
+
+    r = c.get(f"/api/runs/{rid}/report.html")
+    assert r.status_code == 200
+    html = r.text
+    assert "data:image/jpeg;base64," in html               # the screengrab itself is embedded
+    assert "Fordham Rd, Bronx" in html and "P.C. Richard &amp; Son" in html and "Street View" in html
+    assert "GPS 40.85" in html                             # fixture EXIF stores whole minutes (40°51′)
+    assert "Electrical network frequency" not in html      # no audio sections for an images-only run
+    assert "<script" not in html.lower().replace('onclick="window.print()"', "")
+
+    d = c.get(f"/api/runs/{rid}/report.html?download=1")
+    assert "attachment" in d.headers["content-disposition"] and d.headers["content-disposition"].endswith('.html"')
+
+    monkeypatch.setattr(report_mod, "find_chrome", lambda: None)
+    assert c.get(f"/api/runs/{rid}/report.pdf").status_code == 503
+    assert c.get("/api/capabilities").json()["pdf"] is False
+
+
+def test_report_escapes_untrusted_text(tmp_path):
+    from osint_analyzier.report import render_html
+
+    rep = {"source": {"type": "youtube", "title": "<script>alert(1)</script>"}, "input": {}, "detectors": {},
+           "summary": {"headline": "<img src=x onerror=alert(1)>", "hypotheses": [], "evidence": []}}
+    html = render_html(rep, tmp_path, tmp_path / "r.html").read_text()
+    assert "<script>alert" not in html and "<img src=x" not in html
+
+
+@pytest.mark.skipif(not __import__("osint_analyzier.report", fromlist=["x"]).pdf_available(), reason="no Chrome")
+def test_pdf_render_with_real_chrome(tmp_path):
+    from osint_analyzier.report import render_html, render_pdf
+
+    rep = {"source": {"type": "images"}, "input": {}, "detectors": {},
+           "summary": {"headline": "Test headline", "hypotheses": [], "evidence": []}}
+    pdf = render_pdf(render_html(rep, tmp_path, tmp_path / "r.html"), tmp_path / "r.pdf")
+    assert pdf.read_bytes()[:5] == b"%PDF-" and pdf.stat().st_size > 5000
