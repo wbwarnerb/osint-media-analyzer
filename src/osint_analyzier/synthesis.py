@@ -7,11 +7,14 @@
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
 import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 
 import httpx
 
@@ -96,6 +99,11 @@ def heuristic_summary(report: dict) -> dict:
         if consistent:
             hyps.insert(0, {"region": "ENF ∩ species range", "basis": "ENF + GBIF",
                             "candidates": consistent[:8], "confidence": round(min(0.9, (enf.get("confidence", 0) + 0.5) / 2 + 0.1), 3)})
+    from .visuals import summary_hypotheses  # lazy: visuals imports this module
+
+    v_ev, v_hy = summary_hypotheses(report)
+    evidence += v_ev
+    hyps += v_hy
     hyps.sort(key=lambda h: h["confidence"], reverse=True)
     return {"evidence": evidence, "hypotheses": hyps,
             "headline": hyps[0]["region"] + ": " + ", ".join(map(str, hyps[0]["candidates"][:6])) if hyps else
@@ -128,6 +136,10 @@ def _slim(report: dict) -> dict:
     if (bio.get("gbif") or {}).get("ranges"):
         bio["gbif"] = {k: v for k, v in bio["gbif"].items() if k != "ranges"}
     sp = r.get("detectors", {}).get("speech") or {}
+    tr = sp.pop("translation", None)
+    if tr and tr.get("status") == "ok" and tr.get("segments"):
+        en = " ".join(x for x in tr["segments"] if x)
+        sp["transcript_english"] = en[:6000] + ("…" if len(en) > 6000 else "")
     sp.pop("segments", None)
     if sp.get("transcript") and len(sp["transcript"]) > 6000:
         sp["transcript"] = sp["transcript"][:6000] + "…"
@@ -137,7 +149,8 @@ def _slim(report: dict) -> dict:
 
 PROMPT = """You are an OSINT geolocation analyst. Below are structured findings extracted from the AUDIO of a video
 (ENF mains-hum analysis, BirdNET/GBIF bioacoustics, speech/transcript clues, aircraft Doppler + ADS-B,
-telephone call-progress tones and siren patterns). Combine them
+telephone call-progress tones and siren patterns), plus any visual analysis of screengrabs / video frames
+under "visuals" (Claude vision clues and OpenStreetMap brand co-location candidates). Combine them
 into ranked geolocation hypotheses. Weigh reliability (ENF grid classification is strong evidence for broad region;
 species ranges narrow by country; transcript clues can be specific but noisy; phone tones identify the
 network's national tone plan, and siren styles are only weak regional hints, since both can come from
@@ -163,7 +176,17 @@ def _parse_json(text: str) -> dict:
         return {"raw": text}
 
 
-CLAUDE_CLI_TIMEOUT = int(os.getenv("OSINT_CLAUDE_CLI_TIMEOUT", "90"))
+CLAUDE_CLI_TIMEOUT = int(os.getenv("OSINT_CLAUDE_CLI_TIMEOUT", "240"))
+# Effort for the claude CLI (low|medium|high|xhigh|max). The CLI's own default thinks for longer than
+# these one-shot analyses need; medium answered a full synthesis in ~25 s vs ~40-90+ s by default.
+CLAUDE_CLI_EFFORT = os.getenv("OSINT_CLAUDE_EFFORT", "medium")
+CLI_SYSTEM_PROMPT = ("You are an OSINT analyst answering a single request. You have no tools. "
+                     "Reply with only the JSON object the request asks for.")
+CLI_SYSTEM_PROMPT_IMAGES = ("You are an OSINT analyst answering a single request. Use the Read tool only to view "
+                            "the image files the request names, in the current directory. "
+                            "Reply with only the JSON object the request asks for.")
+IMAGE_MEDIA = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp",
+               ".gif": "image/gif"}
 CLAUDE_API_TIMEOUT = 180
 
 
@@ -189,20 +212,31 @@ def claude_info() -> dict:
             "detail": ("ANTHROPIC_API_KEY" if b == "api" else claude_cli_path() if b == "cli" else None)}
 
 
-def run_claude_cli(prompt: str, model: str | None = None, timeout: float | None = None) -> str:
-    """Run `claude -p <prompt>` non-interactively and return its stdout.
+def run_claude_cli(prompt: str, model: str | None = None, timeout: float | None = None,
+                   read_dir: str | os.PathLike | None = None) -> str:
+    """Run `claude -p <prompt>` non-interactively as a plain completion and return the answer text.
 
     stdin MUST be closed (DEVNULL): with an inherited/open stdin the CLI waits for piped input and hangs.
+    The call is locked down so it behaves like an API request rather than a coding agent: no tools,
+    no MCP servers, no slash commands, no saved session, a short system prompt, an explicit effort
+    level, and a neutral working directory so no project CLAUDE.md or git context is loaded.
+    With read_dir (used to show it images) the only tool is Read, and the working directory is read_dir.
     """
     exe = claude_cli_path()
     if not exe:
         raise RuntimeError("claude CLI not found on PATH")
-    cmd = [exe, "-p", prompt, "--output-format", "text"]
+    tools = ["--tools", "Read", "--allowedTools", "Read"] if read_dir else ["--tools", ""]
+    cmd = [exe, "-p", prompt, "--output-format", "json", *tools, "--strict-mcp-config",
+           "--disable-slash-commands", "--no-session-persistence", "--system-prompt",
+           CLI_SYSTEM_PROMPT_IMAGES if read_dir else CLI_SYSTEM_PROMPT]
+    if CLAUDE_CLI_EFFORT:
+        cmd += ["--effort", CLAUDE_CLI_EFFORT]
     if model:
         cmd += ["--model", model]
     timeout = timeout or CLAUDE_CLI_TIMEOUT
     try:
-        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
+                              cwd=str(read_dir) if read_dir else tempfile.gettempdir())
     except subprocess.TimeoutExpired:
         raise RuntimeError(f"claude CLI did not answer within {timeout:.0f}s "
                            "(try `claude -p hi < /dev/null` in a terminal, or set ANTHROPIC_API_KEY)") from None
@@ -211,9 +245,16 @@ def run_claude_cli(prompt: str, model: str | None = None, timeout: float | None 
     if proc.returncode != 0:
         raise RuntimeError(f"claude CLI failed (exit {proc.returncode}): "
                            f"{(proc.stderr or proc.stdout).strip()[:400]}")
-    if not proc.stdout.strip():
+    try:
+        env = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        env = {"result": proc.stdout}       # older CLI without JSON output
+    if env.get("is_error"):
+        raise RuntimeError(f"claude CLI error: {str(env.get('result') or env.get('subtype'))[:400]}")
+    text = env.get("result") or ""
+    if not text.strip():
         raise RuntimeError("claude CLI returned an empty answer")
-    return proc.stdout
+    return text
 
 
 def claude_synthesis(report: dict, model: str | None = None, backend: str | None = None, timeout=None) -> dict:
@@ -280,19 +321,84 @@ def species_judgement(report: dict, model: str | None = None, backend: str | Non
     return res
 
 
-def _ask_claude(payload: str, model: str | None = None, backend: str | None = None, timeout=None) -> dict:
+def _ask_claude(payload: str, model: str | None = None, backend: str | None = None, timeout=None,
+                max_tokens: int = 2000, images: list | None = None) -> dict:
+    """Send one request to Claude. images: paths of image files that must all live in one folder."""
     backend = backend or claude_backend()
+    images = [Path(x) for x in images or []]
+    if images and len({x.parent for x in images}) != 1:
+        raise ValueError("images must all be in one folder")
     if backend == "api":
+        content = [{"type": "image", "source": {"type": "base64", "media_type": IMAGE_MEDIA.get(x.suffix.lower(), "image/jpeg"),
+                                                "data": base64.b64encode(x.read_bytes()).decode()}} for x in images]
+        content.append({"type": "text", "text": payload})
         key = os.environ["ANTHROPIC_API_KEY"]
         r = httpx.post("https://api.anthropic.com/v1/messages", timeout=timeout or CLAUDE_API_TIMEOUT,
                        headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"},
-                       json={"model": model or DEFAULT_MODEL, "max_tokens": 2000,
-                             "messages": [{"role": "user", "content": payload}]})
+                       json={"model": model or DEFAULT_MODEL, "max_tokens": max_tokens,
+                             "messages": [{"role": "user", "content": content}]})
         r.raise_for_status()
         text = "".join(b.get("text", "") for b in r.json().get("content", []) if b.get("type") == "text")
         return {"status": "ok", "backend": "anthropic-api", "model": model or DEFAULT_MODEL, **_parse_json(text)}
     if backend == "cli":
-        text = run_claude_cli(payload, model=model, timeout=timeout)
+        if images:
+            payload = ("First use the Read tool to look at these image files in the current directory: "
+                       + ", ".join(x.name for x in images) + ". Then answer.\n\n" + payload)
+        text = run_claude_cli(payload, model=model, timeout=timeout, read_dir=images[0].parent if images else None)
         return {"status": "ok", "backend": "claude-cli", **_parse_json(text)}
     return {"status": "skipped",
             "reason": "No Claude backend: install the `claude` CLI or set ANTHROPIC_API_KEY."}
+
+
+TRANSLATE_PROMPT = """Translate these numbered transcript segments of a recording from {lang} into English.
+They were produced by automatic speech recognition, so keep the meaning even where wording is broken, keep
+names of places, people and organisations as spoken (add a short gloss in brackets if a place name has a
+common English form), and translate every segment, including ones that are only a word or two. If a segment
+is already English, repeat it. Do not merge or split segments.
+
+Respond with ONLY a JSON object: {{"translations": [{{"i": <segment number>, "en": "<English>"}}, ...]}}
+
+SEGMENTS:
+"""
+TRANSLATE_CHUNK_CHARS = 6000
+
+
+def needs_translation(speech: dict) -> bool:
+    lang = (speech or {}).get("language")
+    return bool(lang) and not str(lang).lower().startswith("en") and bool((speech or {}).get("segments"))
+
+
+def translate_segments(segments: list[dict], language: str | None, model: str | None = None,
+                       backend: str | None = None, timeout=None) -> dict:
+    """English translation of Whisper segments, one string per segment (index-aligned; None if missing)."""
+    if not (backend or claude_backend()):
+        return {"status": "skipped", "reason": "No Claude backend: install the `claude` CLI or set ANTHROPIC_API_KEY."}
+    chunks, cur, size = [], [], 0
+    for i, seg in enumerate(segments):
+        line = f"[{i}] {(seg.get('text') or '').strip()}"
+        if cur and size + len(line) > TRANSLATE_CHUNK_CHARS:
+            chunks.append(cur)
+            cur, size = [], 0
+        cur.append(line)
+        size += len(line) + 1
+    if cur:
+        chunks.append(cur)
+    out: list[str | None] = [None] * len(segments)
+    used = None
+    for chunk in chunks:
+        res = _ask_claude(TRANSLATE_PROMPT.format(lang=language or "the original language") + "\n".join(chunk),
+                          model=model, backend=backend, timeout=timeout, max_tokens=8000)
+        if res.get("status") != "ok":
+            return res
+        used = res.get("backend")
+        for t in res.get("translations") or []:
+            try:
+                i = int(t.get("i"))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= i < len(out) and isinstance(t.get("en"), str):
+                out[i] = t["en"].strip()
+    missing = sum(x is None for x in out)
+    return {"status": "ok", "backend": used, "source_language": language, "target_language": "en",
+            "segments": out, "missing": missing, "note": "Machine translation by Claude of an automatic transcript. "
+            "Verify anything important with a fluent speaker."}

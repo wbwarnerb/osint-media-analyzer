@@ -19,13 +19,13 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .. import __version__, synthesis
+from .. import __version__, synthesis, visuals
 from ..detectors import adsb as adsb_mod
 from ..detectors import bioacoustics as bio_mod
 from ..detectors import enf as enf_mod
 from ..detectors import gbif as gbif_mod
 from ..pipeline import DETECTORS, Options, analyze, analyze_url, capabilities
-from ..youtube import YouTubeError, parse_youtube_url
+from ..youtube import YouTubeError, download_video, parse_youtube_url
 
 STATIC = Path(__file__).parent / "static"
 RUNS = Path(os.getenv("OSINT_ANALYZIER_RUNS", Path.cwd() / "runs"))
@@ -230,7 +230,7 @@ def _summarise(d: Path) -> dict | None:
     src = r.get("source") or {}
     enf = (r.get("detectors") or {}).get("enf") or {}
     item = {"id": d.name, "title": src.get("title") or (r.get("input") or {}).get("file") or d.name,
-            "source_type": src.get("type", "file"), "generated_at": r.get("generated_at"),
+            "source_type": src.get("type", "file"), "images": len((r.get("visuals") or {}).get("images") or []), "generated_at": r.get("generated_at"),
             "duration_s": (r.get("input") or {}).get("duration_s"),
             "grid": enf.get("nominal_frequency"), "headline": (r.get("summary") or {}).get("headline"),
             "mtime": mt}
@@ -355,6 +355,202 @@ def api_claude(run_id: str, model: str | None = None):
     if res.get("status") == "ok":
         _persist(j)
     return res
+
+
+@app.post("/api/runs/{run_id}/translate")
+def api_translate(run_id: str, model: str | None = None):
+    """Translate a non-English transcript to English, segment by segment; saved into report.json."""
+    j = _job(run_id)
+    if not j.get("report"):
+        raise HTTPException(409, "run not finished")
+    sp = (j["report"].get("detectors") or {}).get("speech") or {}
+    if not synthesis.needs_translation(sp):
+        raise HTTPException(409, "No non-English transcript to translate")
+    try:
+        res = synthesis.translate_segments(sp["segments"], sp.get("language"), model=model)
+    except Exception as e:
+        res = {"status": "error", "error": str(e)}
+    if res.get("status") == "ok":
+        sp["translation"] = res
+        _persist(j)
+    return res
+
+
+# ------------------------------------------------------------------ visuals (screengrabs / video frames)
+MAX_IMAGE_MB = 40
+
+
+def _vis_job(run_id: str) -> dict:
+    j = _job(run_id)
+    if not j.get("report"):
+        raise HTTPException(409, "run not finished")
+    return j
+
+
+def _vis_save(j: dict) -> dict:
+    j["report"]["summary"] = synthesis.heuristic_summary(j["report"])
+    _persist(j)
+    return {"visuals": j["report"]["visuals"], "summary": j["report"]["summary"]}
+
+
+async def _ingest_images(j: dict, files: list[UploadFile]) -> list[dict]:
+    added = []
+    tmp = visuals.tmpdir()
+    try:
+        for up in files:
+            name = up.filename or "image"
+            if Path(name).suffix.lower() not in visuals.IMAGE_EXT:
+                raise HTTPException(415, f"'{name}' is not a supported image ({', '.join(sorted(visuals.IMAGE_EXT))})")
+            dst = tmp / ("u" + re.sub(r"[^A-Za-z0-9._-]", "_", name)[-80:])
+            data = await up.read()
+            if not data:
+                raise HTTPException(400, f"'{name}' is empty")
+            if len(data) > MAX_IMAGE_MB * 1024 * 1024:
+                raise HTTPException(413, f"'{name}' exceeds {MAX_IMAGE_MB} MB")
+            dst.write_bytes(data)
+            try:
+                added.append(visuals.add_image(j["dir"], j["report"], dst, name, source="upload"))
+            except Exception as e:
+                raise HTTPException(400, f"Could not read image '{name}': {e}")
+    finally:
+        import shutil
+
+        shutil.rmtree(tmp, ignore_errors=True)
+    return added
+
+
+@app.post("/api/visual-runs")
+async def api_visual_run(files: list[UploadFile] = File(...)):
+    """Start an images-only run (no audio) from uploaded screengrabs."""
+    jdir = _new_run_dir()
+    first = files[0].filename if files else "images"
+    rep = {"tool": "osint-analyzier", "version": __version__,
+           "generated_at": datetime.now(timezone.utc).isoformat(),
+           "source": {"type": "images", "filename": first},
+           "input": {"file": f"{first}" + (f" (+{len(files) - 1} more)" if len(files) > 1 else ""), "duration_s": None,
+                     "sample_rate": None, "metadata": {}, "playback": None},
+           "options": {}, "detectors": {}, "spectrograms": {}, "timings": {}, "errors": {}}
+    j = {"id": jdir.name, "status": "done", "log": [], "report": rep, "dir": str(jdir), "error": None, "file": first}
+    try:
+        await _ingest_images(j, files)
+    except HTTPException:
+        import shutil
+
+        shutil.rmtree(jdir, ignore_errors=True)
+        raise
+    JOBS[jdir.name] = j
+    _vis_save(j)
+    return {"run_id": jdir.name}
+
+
+@app.post("/api/runs/{run_id}/visuals/upload")
+async def api_vis_upload(run_id: str, files: list[UploadFile] = File(...)):
+    j = _vis_job(run_id)
+    await _ingest_images(j, files)
+    return _vis_save(j)
+
+
+class FramesReq(BaseModel):
+    every_s: float | None = None
+    times: list[float] = []
+    scene: float | None = None
+    max_frames: int = 12
+
+
+@app.post("/api/runs/{run_id}/visuals/frames")
+def api_vis_frames(run_id: str, req: FramesReq):
+    """Grab frames from the run's video (an uploaded video, or the YouTube video stream, downloaded on demand)."""
+    j = _vis_job(run_id)
+    if not (req.every_s or req.times or req.scene):
+        raise HTTPException(422, "Give times, an interval (every_s) or a scene-change threshold")
+    video = visuals.find_video(j["dir"])
+    src = j["report"].get("source") or {}
+    if video is None and src.get("type") == "youtube" and src.get("webpage_url"):
+        try:
+            video = download_video(src["webpage_url"], j["dir"])
+        except YouTubeError as e:
+            raise HTTPException(502, str(e))
+    if video is None:
+        raise HTTPException(409, "This run has no video to grab frames from. Upload screengrabs instead.")
+    off = float((src.get("clip") or {}).get("start_s") or 0)  # audio times are relative to the clip start
+    tmp = visuals.tmpdir()
+    try:
+        frames = visuals.extract_frames(video, tmp, every_s=req.every_s, times=[t + off for t in req.times],
+                                        scene=req.scene, max_frames=req.max_frames)
+        if not frames:
+            raise HTTPException(422, "No frames could be extracted (check the times are inside the video)")
+        added = [visuals.add_image(j["dir"], j["report"], p, f"{Path(video).name} @ {t:.2f}s", source="frame",
+                                   t=None if t != t else t - off) for t, p in frames]
+    finally:
+        import shutil
+
+        shutil.rmtree(tmp, ignore_errors=True)
+    out = _vis_save(j)
+    out["added"] = [x["id"] for x in added]
+    return out
+
+
+@app.delete("/api/runs/{run_id}/visuals/{image_id}")
+def api_vis_delete(run_id: str, image_id: str):
+    j = _vis_job(run_id)
+    if not visuals.remove_image(j["dir"], j["report"], image_id):
+        raise HTTPException(404, "no such image")
+    return _vis_save(j)
+
+
+@app.get("/api/runs/{run_id}/visuals/img/{name}")
+def api_vis_image(run_id: str, name: str):
+    j = _job(run_id)
+    if not visuals.IMG_RE.fullmatch(name):
+        raise HTTPException(400, "bad image name")
+    p = Path(j["dir"]) / "visuals" / name
+    if not p.exists():
+        raise HTTPException(404, "not found")
+    return FileResponse(p, media_type="image/jpeg")
+
+
+class VisAnalyzeReq(BaseModel):
+    ids: list[str] = []
+    note: str = ""
+
+
+@app.post("/api/runs/{run_id}/visuals/analyze")
+def api_vis_analyze(run_id: str, req: VisAnalyzeReq, model: str | None = None):
+    """OCR + Claude vision clue extraction over the selected images."""
+    j = _vis_job(run_id)
+    try:
+        res = visuals.vision_analysis(j["dir"], j["report"], ids=req.ids, note=req.note, model=model)
+    except Exception as e:
+        res = {"status": "error", "error": str(e)}
+    v = visuals.state(j["report"])
+    if res.get("status") == "ok":
+        v["analysis"] = res
+        if v.get("osm"):
+            v["osm"]["stale"] = True
+    out = _vis_save(j)
+    out["result"] = res
+    return out
+
+
+class OsmReq(BaseModel):
+    area: str
+    names: list[str]
+    radius_m: float = 250.0
+
+
+@app.post("/api/runs/{run_id}/visuals/geo")
+def api_vis_geo(run_id: str, req: OsmReq):
+    """Look up the visible businesses in OpenStreetMap and rank spots where they sit together."""
+    j = _vis_job(run_id)
+    if not 25 <= req.radius_m <= 2000:
+        raise HTTPException(422, "radius_m must be 25-2000")
+    res = visuals.osm_search(req.area, req.names, radius_m=req.radius_m)
+    v = visuals.state(j["report"])
+    if res.get("status") == "ok":
+        v["osm"] = res
+    out = _vis_save(j)
+    out["result"] = res
+    return out
 
 
 class BioReviewReq(BaseModel):

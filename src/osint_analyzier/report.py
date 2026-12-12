@@ -50,6 +50,24 @@ def render_html(report: dict, out_dir: str | Path, dst: str | Path) -> Path:
         meta = (report.get("spectrograms") or {}).get(name)
         if isinstance(meta, dict) and meta.get("file"):
             parts.append(f"<div class=card><h2>{label}</h2><img src='{_img(out_dir / meta['file'])}'></div>")
+    vis = report.get("visuals") or {}
+    if vis.get("images"):
+        a, o = vis.get("analysis") or {}, vis.get("osm") or {}
+        parts.append(f"<div class=card><h2>Visuals</h2><p>{len(vis['images'])} image(s).</p>")
+        if a.get("status") == "ok":
+            pg = a.get("place_guess") or {}
+            parts.append(f"<p><b>{html.escape(str(pg.get('description') or ''))}</b></p><ul>")
+            for r in (a.get("region") or a.get("country") or [])[:6]:
+                parts.append(f"<li>{html.escape(str(r.get('name')))} ({r.get('confidence')}): {html.escape(str(r.get('why') or ''))}</li>")
+            parts.append("</ul>")
+        if o.get("status") == "ok":
+            parts.append("<p>OpenStreetMap co-location candidates:</p><ol>")
+            for c in o.get("candidates", [])[:8]:
+                names = ", ".join(m["label"] or m["name"] for m in c["members"])
+                parts.append(f"<li>{c['lat']}, {c['lon']} — {c['matched']}/{c['of']}: {html.escape(names)} "
+                             f"(<a href='{html.escape(c['links']['street_view'])}'>Street View</a>)</li>")
+            parts.append("</ol>")
+        parts.append("</div>")
     for name in ("enf", "aircraft", "adsb", "tones", "bioacoustics", "speech"):
         if name in d:
             body = d[name]

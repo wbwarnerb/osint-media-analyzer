@@ -24,6 +24,16 @@
     <div class="tabs big" role="tablist">
       <div class="tab active" data-tab="file" role="tab">⬆ Upload audio / video</div>
       <div class="tab" data-tab="yt" role="tab">▶ YouTube URL</div>
+      <div class="tab" data-tab="img" role="tab">🖼 Screengrabs</div>
+    </div>
+
+    <div id="pane-img" class="pane" hidden>
+      <div id="imgdrop" class="drop" tabindex="0">
+        <input type="file" id="imgfiles" hidden multiple accept="image/*,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff">
+        <div class="big">Drop screengrabs or photos here</div>
+        <div class="muted">or <a href="#" id="imgbrowse">browse</a> · .jpg .png .webp … (several at once is fine). Starts an images-only run; open the Visuals tab to geolocate.</div>
+        <div id="imgnames" class="filename"></div>
+      </div>
     </div>
 
     <div id="pane-file" class="pane">
@@ -111,6 +121,24 @@
       <div id="claudeout"></div>
     </section>
 
+    <div class="tabs big rtabs" id="rtabs" role="tablist">
+      <div class="tab active" data-r="audio" role="tab">🔊 Audio</div>
+      <div class="tab" data-r="visuals" role="tab">🖼 Visuals <span id="viscount" class="badge"></span></div>
+    </div>
+
+    <div id="rtab-visuals" hidden>
+      <section class="card" id="viscard">
+        <h2>🖼 Visual geolocation</h2>
+        <p class="small muted">Plan: <b>1</b> read EXIF GPS/time from originals (screengrabs usually have none) ·
+          <b>2</b> OCR the signs (tesseract, offline) · <b>3</b> Claude vision pulls out clues (text, businesses, road-sign conventions,
+          plates, architecture, vegetation, driving side) and proposes a region ·
+          <b>4</b> OpenStreetMap finds spots where the visible businesses sit together · <b>5</b> you verify on Street View / Mapillary.
+          People in images are never identified.</p>
+        <div class="body"></div>
+      </section>
+    </div>
+
+    <div id="rtab-audio">
     <section class="card" id="srccard" hidden>
       <h2>▶ YouTube video metadata</h2>
       <p class="small warnnote">Supplied by YouTube. This is <b>not</b> derived from the audio analysis — it can be wrong or misleading about where the audio was recorded.</p>
@@ -138,6 +166,7 @@
       <section class="card" id="tonecard"><h2>🚨 Sirens &amp; phone tones</h2><div class="body"></div></section>
       <section class="card" id="biocard"><h2>🐦 Bioacoustics &amp; GBIF</h2><div class="body"></div></section>
       <section class="card" id="speechcard"><h2>🗣️ Speech transcript &amp; clues</h2><div class="body"></div></section>
+    </div>
     </div>
   </section>
 </main>

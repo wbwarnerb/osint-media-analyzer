@@ -44,11 +44,13 @@ async function loadCaps() {
 // ---------------------------------------------------------------- input panel
 const ytRe = /^https?:\/\/((www|m|music)\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be)\//i;
 function ytValid() { const v = $("#yturl").value.trim(); return ytRe.test(v); }
-function updateGo() { $("#go").disabled = TAB === "file" ? !FILE : !ytValid(); }
+let IMGS = [];
+function updateGo() { $("#go").disabled = TAB === "file" ? !FILE : TAB === "img" ? !IMGS.length : !ytValid(); }
 function setTab(t) {
   TAB = t;
   $$(".tabs.big .tab").forEach((x) => x.classList.toggle("active", x.dataset.tab === t));
-  $("#pane-file").hidden = t !== "file"; $("#pane-yt").hidden = t !== "yt";
+  $("#pane-file").hidden = t !== "file"; $("#pane-yt").hidden = t !== "yt"; $("#pane-img").hidden = t !== "img";
+  $(".opts").hidden = t === "img";
   updateGo();
 }
 $$(".tabs.big .tab").forEach((t) => t.addEventListener("click", () => setTab(t.dataset.tab)));
@@ -61,6 +63,14 @@ fileIn.addEventListener("change", () => setFile(fileIn.files[0]));
 ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("hover"); }));
 ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("hover"); }));
 drop.addEventListener("drop", (e) => setFile(e.dataTransfer.files[0]));
+const imgDrop = $("#imgdrop"), imgIn = $("#imgfiles");
+const setImgs = (fs) => { IMGS = [...(fs || [])]; $("#imgnames").textContent = IMGS.length ? `${IMGS.length} image(s): ${IMGS.map((f) => f.name).join(", ").slice(0, 160)}` : ""; updateGo(); };
+imgDrop.addEventListener("click", () => imgIn.click());
+$("#imgbrowse").addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); imgIn.click(); });
+imgIn.addEventListener("change", () => setImgs(imgIn.files));
+["dragenter", "dragover"].forEach((ev) => imgDrop.addEventListener(ev, (e) => { e.preventDefault(); imgDrop.classList.add("hover"); }));
+["dragleave", "drop"].forEach((ev) => imgDrop.addEventListener(ev, (e) => { e.preventDefault(); imgDrop.classList.remove("hover"); }));
+imgDrop.addEventListener("drop", (e) => setImgs(e.dataTransfer.files));
 $("#yturl").addEventListener("input", () => {
   const v = $("#yturl").value.trim();
   $("#yturl").classList.toggle("bad", !!v && !ytValid());
@@ -82,6 +92,17 @@ function buildForm() {
 }
 
 $("#go").addEventListener("click", async () => {
+  if (TAB === "img") {
+    if (!IMGS.length) return;
+    const fd = new FormData(); IMGS.forEach((f) => fd.append("files", f));
+    $("#go").disabled = true; $("#status").className = "muted"; $("#status").textContent = "Uploading images…";
+    try {
+      const { run_id } = await api("/api/visual-runs", { method: "POST", body: fd });
+      RUN = run_id; loadRuns(); setImgs([]); $("#status").textContent = "Done · " + run_id;
+      const full = await api(runUrl()); render(full.report);
+    } catch (e) { fail(e.message); }
+    return;
+  }
   const fd = buildForm();
   let endpoint;
   if (TAB === "file") { if (!FILE) return; fd.append("file", FILE); endpoint = "/api/analyze"; }
@@ -140,10 +161,11 @@ async function loadRuns() {
     $("#runs").innerHTML = runs.length ? runs.map((r) => {
       const when = r.mtime ? new Date(r.mtime * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
       const st = r.status ? `<span class="badge ${r.status === "error" ? "bad" : "warn"}">${esc(r.status)}</span>` : "";
-      const src = r.source_type === "youtube" ? '<span class="badge yt">YouTube</span>' : r.source_type === "file" ? '<span class="badge file">file</span>' : "";
+      const src = r.source_type === "youtube" ? '<span class="badge yt">YouTube</span>' : r.source_type === "file" ? '<span class="badge file">file</span>' : r.source_type === "images" ? '<span class="badge file">images</span>' : "";
+      const nimg = r.images ? `<span class="badge">🖼 ${r.images}</span>` : "";
       const grid = r.grid ? `<span class="badge">${esc(r.grid)} Hz</span>` : "";
       return `<div class="run ${r.id === RUN ? "active" : ""}" data-id="${esc(r.id)}" title="${esc(r.headline || r.title || r.id)}">
-        <div class="t">${esc(r.title || r.id)}</div><div class="m">${src}${grid}${st}<span>${esc(when)}</span></div></div>`;
+        <div class="t">${esc(r.title || r.id)}</div><div class="m">${src}${grid}${nimg}${st}<span>${esc(when)}</span></div></div>`;
     }).join("") : '<p class="muted small">No saved runs yet.</p>';
     $$(".run").forEach((el) => el.addEventListener("click", () => openRun(el.dataset.id)));
   } catch (e) { $("#runs").innerHTML = `<p class="err small">${esc(e.message)}</p>`; }
@@ -187,13 +209,17 @@ function render(rep) {
   $$(".run").forEach((r) => r.classList.toggle("active", r.dataset.id === RUN));
   const inp = rep.input || {}, src = rep.source || {};
   $("#runtitle").textContent = inp.file || RUN;
-  $("#runmeta").textContent = `${src.type === "youtube" ? "YouTube audio" : "Uploaded file"} · ${fmtT(inp.duration_s)} analysed · ${inp.sample_rate} Hz · run ${RUN}`;
-  player.src = runUrl("/audio"); player.load();
+  $("#runmeta").textContent = src.type === "images" ? `Images-only run · ${((rep.visuals || {}).images || []).length} image(s) · run ${RUN}`
+    : `${src.type === "youtube" ? "YouTube audio" : "Uploaded file"} · ${fmtT(inp.duration_s)} analysed · ${inp.sample_rate} Hz · run ${RUN}`;
+  const imagesOnly = src.type === "images";
+  player.style.display = imagesOnly ? "none" : ""; $(".player-card > .small.muted").style.display = imagesOnly ? "none" : "";
+  if (imagesOnly) { player.removeAttribute("src"); player.load(); } else { player.src = runUrl("/audio"); player.load(); }
   $("#htmlreport").href = runUrl("/report.html");
   $("#jsonreport").href = fileUrl("report.json"); $("#jsonreport").setAttribute("download", `${RUN}-report.json`);
   renderSummary(rep); renderSource(src); renderSpecTabs(rep);
   const d = rep.detectors || {};
-  renderENF(d.enf); renderAircraft(d.aircraft, d.adsb); renderTones(d.tones); renderBio(d.bioacoustics); renderSpeech(d.speech);
+  renderENF(d.enf); renderVisuals(rep); setRTab(src.type === "images" ? "visuals" : RTAB);
+  renderAircraft(d.aircraft, d.adsb); renderTones(d.tones); renderBio(d.bioacoustics); renderSpeech(d.speech);
   window.scrollTo({ top: $("#results").offsetTop - 60, behavior: "smooth" });
 }
 
@@ -569,13 +595,175 @@ function renderTones(x) {
   $$("tr.click", b).forEach((tr) => tr.addEventListener("click", (ev) => { if (ev.target.closest("a.ts")) return; zoomToTime(+tr.dataset.s, +tr.dataset.e); }));
 }
 
+// ---------------------------------------------------------------- visuals (screengrabs / video frames)
+let RTAB = "audio", VIS_SEL = new Set();
+function setRTab(t) {
+  RTAB = t;
+  $$("#rtabs .tab").forEach((x) => x.classList.toggle("active", x.dataset.r === t));
+  $("#rtab-audio").hidden = t !== "audio"; $("#rtab-visuals").hidden = t !== "visuals";
+}
+$$("#rtabs .tab").forEach((t) => t.addEventListener("click", () => setRTab(t.dataset.r)));
+const visImg = (f) => runUrl("/visuals/img/" + encodeURIComponent(f));
+const pct = (c) => `${num((+c || 0) * 100, 0)}%`;
+
+function visApply(r) {
+  REPORT.visuals = r.visuals; if (r.summary) { REPORT.summary = r.summary; renderSummary(REPORT); }
+  renderVisuals(REPORT);
+}
+
+function renderVisuals(rep) {
+  const b = $("#viscard .body");
+  const v = rep.visuals || {}, imgs = v.images || [], src = rep.source || {};
+  $("#viscount").textContent = imgs.length ? imgs.length : "";
+  VIS_SEL = new Set([...VIS_SEL].filter((id) => imgs.some((x) => x.id === id)));
+  const audio = src.type !== "images";
+  const canVideo = src.type === "youtube" || /\.(mp4|mov|webm|mkv|m4v|avi|3gp)$/i.test(src.filename || "");
+  const gallery = imgs.map((x) => {
+    const gps = (x.exif || {}).gps;
+    return `<figure class="vthumb ${VIS_SEL.has(x.id) ? "sel" : ""}" data-id="${esc(x.id)}">
+      <a href="${visImg(x.file)}" target="_blank" rel="noopener"><img src="${visImg(x.file)}" alt="${esc(x.original_name)}" loading="lazy"></a>
+      <figcaption><label><input type="checkbox" class="vsel" ${VIS_SEL.has(x.id) ? "checked" : ""}> ${esc(x.id)}</label>
+        ${x.t !== null && x.t !== undefined && audio ? tsLink(x.t, fmtT(x.t)) : `<span class="muted small" title="${esc(x.original_name)}">${esc((x.original_name || "").slice(0, 22))}</span>`}
+        ${gps ? `<span class="badge ok" title="EXIF GPS">📍 ${num(gps.lat, 4)}, ${num(gps.lon, 4)}</span>` : ""}
+        ${(x.exif || {}).datetime ? `<span class="badge" title="EXIF capture time">${esc(x.exif.datetime)}</span>` : ""}
+        <button class="xbtn vdel" title="Remove image">✕</button></figcaption></figure>`;
+  }).join("");
+  const a = v.analysis, o = v.osm;
+  b.innerHTML = `
+    <div class="vstep"><h3>1 · Images</h3>
+      <div class="inline"><label class="btn">⬆ Add screengrabs<input type="file" id="visup" multiple hidden accept="image/*"></label>
+      ${canVideo ? `<span class="muted small">or grab frames from the ${src.type === "youtube" ? "YouTube video (downloads the ≤720p video stream on first use)" : "uploaded video"}:</span>` : ""}</div>
+      ${canVideo ? `<div class="inline vframes">
+        <input id="vtimes" placeholder="times in s, e.g. 12, 45.5" size="22"><button id="vnow" class="btn tiny" title="Use the player's current time">＋ player time</button>
+        <input id="vevery" placeholder="every N s" size="9"><input id="vscene" placeholder="scene 0.3" size="9" title="Scene-change threshold 0.05–0.9 (lower = more frames)">
+        <input id="vmax" value="12" size="4" title="Max frames"><button id="vgrab" class="btn">Grab frames</button></div>` : ""}
+      <div id="vmsg" class="small muted"></div>
+      ${imgs.length ? `<div class="vgallery">${gallery}</div><p class="small muted">Tick images to analyse a subset (default: all, max 6 per request). Click a thumbnail to open it full size.</p>` : '<p class="muted">No images yet.</p>'}
+    </div>
+    <div class="vstep"><h3>2 · Clues &amp; region (Claude vision + OCR)</h3>
+      <textarea id="vnote" rows="2" placeholder="Optional analyst note, e.g. 'filmed in summer, probably US'">${esc((a && a.note) || "")}</textarea>
+      <div class="inline"><button id="vanalyze" class="btn primary" ${imgs.length ? "" : "disabled"}>Analyse ${VIS_SEL.size ? VIS_SEL.size + " selected" : "images"} with Claude</button>
+      <span class="small muted">Sends the selected images, their OCR text and EXIF to Claude.</span></div>
+      <div id="vanalysis">${a ? visAnalysisHtml(a) : ""}</div>
+    </div>
+    <div class="vstep"><h3>3 · Pin it down: businesses together in OpenStreetMap</h3>
+      <div class="inline"><input id="varea" size="28" placeholder="Area, e.g. Bronx, New York" value="${esc((o && o.area && o.area.query) || (a && a.osm_search && a.osm_search.area) || "")}">
+        <input id="vnames" size="44" placeholder="Names seen on signs, comma-separated" value="${esc(((o && o.names) || (a && a.osm_search && a.osm_search.names) || []).join(", "))}">
+        <input id="vradius" size="5" value="${esc((o && o.radius_m) || 250)}" title="Radius (m) within which the businesses must sit"> m
+        <button id="vgeo" class="btn">Search OpenStreetMap</button></div>
+      <div class="small muted">Queries Nominatim + Overpass (public OpenStreetMap services) with the area and names only.</div>
+      <div id="vosm">${o ? visOsmHtml(o) : ""}</div>
+    </div>`;
+  wireVisuals(b, rep);
+}
+
+function visAnalysisHtml(a) {
+  if (a.status !== "ok") return `<p class="err small">${esc(a.error || a.reason || a.raw || a.status)}</p>`;
+  const rows = (arr) => (arr || []).map((x) => `<tr><td><b>${esc(x.name)}</b></td><td>${pct(x.confidence)}</td><td class="small">${esc(x.why)}</td></tr>`).join("");
+  const ob = a.observations || {};
+  const li = (arr, f) => (arr || []).length ? `<ul class="small">${arr.map(f).join("")}</ul>` : "";
+  const pg = a.place_guess || {};
+  return `${pg.description ? `<p class="headline small-h">${esc(pg.description)} <span class="muted">(${pct(pg.confidence)})</span></p><p class="small">${esc(pg.why || "")}</p>` : ""}
+    <table><tr><th>Country</th><th>Conf</th><th>Why</th></tr>${rows(a.country)}</table>
+    ${(a.region || []).length ? `<table><tr><th>Region</th><th>Conf</th><th>Why</th></tr>${rows(a.region)}</table>` : ""}
+    <details><summary>Observations</summary>
+      ${li(ob.text, (t) => `<li>“${esc(t)}”</li>`)}
+      ${li(ob.businesses, (x) => `<li><b>${esc(x.name)}</b>${x.chain ? " (chain)" : ""} <span class="muted">${esc(x.where_it_operates || "")}</span></li>`)}
+      ${li(ob.signs_and_markings, (x) => `<li>${esc(x.what)} → <span class="muted">${esc(x.implies)}</span></li>`)}
+      ${li(ob.vehicles_and_plates, (x) => `<li>${esc(x)}</li>`)}
+      <p class="small">${["architecture", "infrastructure", "vegetation_and_climate", "driving_side", "season_and_time", "language_and_script"]
+        .filter((k) => ob[k]).map((k) => `<b>${esc(k.replace(/_/g, " "))}:</b> ${esc(ob[k])}`).join("<br>")}</p>
+    </details>
+    ${(a.verification_steps || []).length ? `<details open><summary>Verification steps</summary>${li(a.verification_steps, (x) => `<li>${esc(x)}</li>`)}</details>` : ""}
+    ${(a.caveats || []).length ? `<p class="small muted">Caveats: ${esc(a.caveats.join(" · "))}</p>` : ""}
+    <p class="small muted">${esc(a.backend || "")} · images ${esc((a.images || []).join(", "))} · ${esc(a.generated_at || "")}</p>`;
+}
+
+function visOsmHtml(o) {
+  if (o.status !== "ok") return `<p class="err small">${esc(o.error || o.status)}</p>`;
+  const hits = Object.entries(o.hits || {}).map(([k, n]) => `${esc(k)}: <b>${n}</b>`).join(" · ");
+  const rows = (o.candidates || []).map((c, i) => `<tr><td>${i + 1}</td><td><b>${c.matched}/${c.of}</b><div class="small muted">within ${c.spread_m} m</div></td>
+    <td class="small">${c.members.map((m) => `${esc(m.label || m.name)}${m.street ? ` <span class="muted">(${esc(m.street)})</span>` : ""} · ${m.distance_m} m`).join("<br>")}</td>
+    <td class="small mono">${num(c.lat, 5)}, ${num(c.lon, 5)}</td>
+    <td class="small"><a href="${esc(c.links.street_view)}" target="_blank" rel="noopener noreferrer">Street View</a> ·
+      <a href="${esc(c.links.mapillary)}" target="_blank" rel="noopener noreferrer">Mapillary</a> ·
+      <a href="${esc(c.links.osm)}" target="_blank" rel="noopener noreferrer">OSM</a> ·
+      <a href="${esc(c.links.google_maps)}" target="_blank" rel="noopener noreferrer">Maps</a></td></tr>`).join("");
+  return `<p class="small">Searched <b>${esc((o.area || {}).name || "")}</b> · matches per name: ${hits}${o.stale ? ' · <span class="warn">clues changed since this search</span>' : ""}</p>
+    ${rows ? `<table><tr><th>#</th><th>Names together</th><th>OSM features</th><th>Lat, lon</th><th>Verify</th></tr>${rows}</table>`
+      : '<p class="muted small">No spot has two or more of these names within the radius. Try a larger area or radius, or different spellings.</p>'}
+    <p class="small muted">${esc(o.note || "")}</p>`;
+}
+
+function wireVisuals(b, rep) {
+  const msg = (t, err) => { const m = $("#vmsg", b); m.className = "small " + (err ? "err" : "muted"); m.textContent = t; };
+  $$(".vthumb", b).forEach((f) => {
+    $(".vsel", f).addEventListener("change", (e) => { e.target.checked ? VIS_SEL.add(f.dataset.id) : VIS_SEL.delete(f.dataset.id); renderVisuals(REPORT); });
+    $(".vdel", f).addEventListener("click", async () => {
+      try { visApply(await api(runUrl("/visuals/" + encodeURIComponent(f.dataset.id)), { method: "DELETE" })); } catch (e) { msg(e.message, true); }
+    });
+  });
+  $("#visup", b).addEventListener("change", async (e) => {
+    const fs = [...e.target.files]; if (!fs.length) return;
+    const fd = new FormData(); fs.forEach((f) => fd.append("files", f));
+    msg(`Uploading ${fs.length} image(s)…`);
+    try { visApply(await api(runUrl("/visuals/upload"), { method: "POST", body: fd })); } catch (err) { msg(err.message, true); }
+  });
+  const now = $("#vnow", b);
+  if (now) now.addEventListener("click", () => {
+    const t = num(player.currentTime || 0, 1), el = $("#vtimes", b);
+    el.value = el.value.trim() ? `${el.value.trim()}, ${t}` : t;
+  });
+  const grab = $("#vgrab", b);
+  if (grab) grab.addEventListener("click", async () => {
+    const times = $("#vtimes", b).value.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean).map(Number).filter((x) => !isNaN(x));
+    const body = { times, every_s: +$("#vevery", b).value || null, scene: +$("#vscene", b).value || null, max_frames: +$("#vmax", b).value || 12 };
+    if (!times.length && !body.every_s && !body.scene) return msg("Enter times, an interval or a scene threshold.", true);
+    grab.disabled = true;
+    msg((rep.source || {}).type === "youtube" ? "Fetching the video stream and grabbing frames… (first time can take a minute or two)" : "Grabbing frames…");
+    try { visApply(await api(runUrl("/visuals/frames"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })); }
+    catch (err) { grab.disabled = false; msg(err.message, true); }
+  });
+  $("#vanalyze", b).addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    $("#vanalysis", b).innerHTML = '<p class="muted">Running OCR and asking Claude… (usually 20–60 s)</p>';
+    try {
+      const r = await api(runUrl("/visuals/analyze"), { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ids: [...VIS_SEL], note: $("#vnote", b).value }) });
+      if (r.result && r.result.status !== "ok") { e.target.disabled = false; $("#vanalysis", b).innerHTML = visAnalysisHtml(r.result); return; }
+      visApply(r);
+    } catch (err) { e.target.disabled = false; $("#vanalysis", b).innerHTML = `<p class="err small">${esc(err.message)}</p>`; }
+  });
+  $("#vgeo", b).addEventListener("click", async (e) => {
+    const names = $("#vnames", b).value.split(",").map((x) => x.trim()).filter(Boolean);
+    e.target.disabled = true;
+    $("#vosm", b).innerHTML = '<p class="muted">Searching OpenStreetMap… (can take up to a minute when the public servers are busy)</p>';
+    try {
+      const r = await api(runUrl("/visuals/geo"), { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ area: $("#varea", b).value.trim(), names, radius_m: +$("#vradius", b).value || 250 }) });
+      if (r.result && r.result.status !== "ok") { e.target.disabled = false; $("#vosm", b).innerHTML = visOsmHtml(r.result); return; }
+      visApply(r);
+    } catch (err) { e.target.disabled = false; $("#vosm", b).innerHTML = `<p class="err small">${esc(err.message)}</p>`; }
+  });
+}
+
 function renderSpeech(s) {
   const b = $("#speechcard .body");
   if (!s) { b.innerHTML = noRun; return; }
   if (s.status !== "ok") return failed(b, s);
   const c = s.clues || {};
   const list = (arr, f) => (arr || []).length ? arr.map(f).join(", ") : "<span class='muted'>none</span>";
-  const segs = (s.segments || []).map((g) => `<tr class="click"><td>${tsLink(g.start, fmtT(g.start))}</td><td>${esc(g.text)}</td></tr>`).join("");
+  const foreign = !!s.language && !String(s.language).toLowerCase().startsWith("en") && (s.segments || []).length > 0;
+  const tr = (s.translation && s.translation.status === "ok") ? s.translation.segments || [] : [];
+  const segs = (s.segments || []).map((g, i) => {
+    const en = tr[i];
+    if (!foreign || !en) return `<tr class="click"><td>${tsLink(g.start, fmtT(g.start))}</td><td>${esc(g.text)}</td></tr>`;
+    return `<tr class="click"><td>${tsLink(g.start, fmtT(g.start))}</td><td><span class="tr-src" title="${esc(en)}">${esc(g.text)}</span>
+      <button class="tr-toggle" title="Show English translation" aria-expanded="false">▸ EN</button><div class="tr-en" hidden>${esc(en)}</div></td></tr>`;
+  }).join("");
+  const trBar = !foreign ? "" : tr.length
+    ? `<p class="small muted">Hover a line for its English translation, or click ▸ EN to expand it. <a href="#" id="tr-all">Expand all</a> · ${esc(s.translation.note || "")}</p>`
+    : `<p class="small"><button id="trbtn" class="btn">Translate to English</button> <span id="trmsg" class="muted">Transcript is in <b>${esc(s.language)}</b>. Uses Claude; only the transcript text is sent.</span></p>`;
   b.innerHTML = `<div class="kpi"><div><small>Language</small><b>${esc(s.language || "?")}</b></div><div><small>Probability</small><b>${s.language_probability ?? "–"}</b></div><div><small>Backend</small><b>${esc(s.backend)}</b></div></div>
     <p class="small muted">${esc(s.language_regions || "")}</p>
     <table><tr><th>Places</th><td>${list(c.places, (p) => `${esc(p.name)} <span class="muted">(${esc(p.kind)})</span>`)}</td></tr>
@@ -583,7 +771,35 @@ function renderSpeech(s) {
     <tr><th>Regional terms</th><td>${list(c.regional_terms, (x) => `${esc(x.term)} → ${esc(x.region)}`)}</td></tr>
     <tr><th>Phones</th><td>${list(c.phones, (x) => `${esc(x.match)} <span class="muted">${esc(x.kind)}</span>`)}</td></tr>
     <tr><th>Addresses</th><td>${list(c.addresses, (x) => `${esc(x.match)} <span class="muted">${esc(x.kind)}</span>`)}</td></tr></table>
-    <h2 style="margin-top:.8rem">Transcript</h2>${segs ? `<table><tr><th>Time</th><th>Text</th></tr>${segs}</table>` : '<p class="muted">(no speech detected)</p>'}`;
+    <h2 style="margin-top:.8rem">Transcript</h2>${trBar}${segs ? `<table><tr><th>Time</th><th>Text</th></tr>${segs}</table>` : '<p class="muted">(no speech detected)</p>'}`;
+  const toggle = (btn, open) => {
+    const en = btn.nextElementSibling;
+    en.hidden = !open;
+    btn.textContent = open ? "▾ EN" : "▸ EN";
+    btn.setAttribute("aria-expanded", String(open));
+  };
+  $$(".tr-toggle", b).forEach((btn) => btn.addEventListener("click", (ev) => { ev.stopPropagation(); toggle(btn, btn.nextElementSibling.hidden); }));
+  const all = $("#tr-all", b);
+  if (all) all.addEventListener("click", (ev) => {
+    ev.preventDefault();
+    const open = all.textContent === "Expand all";
+    $$(".tr-toggle", b).forEach((btn) => toggle(btn, open));
+    all.textContent = open ? "Collapse all" : "Expand all";
+  });
+  const btn = $("#trbtn", b);
+  if (btn) btn.addEventListener("click", async () => {
+    btn.disabled = true;
+    $("#trmsg").textContent = "Translating with Claude… (about 20–30 s per few thousand characters)";
+    try {
+      const r = await api(`/api/runs/${RUN}/translate`, { method: "POST" });
+      if (r.status !== "ok") throw new Error(r.error || r.reason || r.status);
+      s.translation = r;
+      renderSpeech(s);
+    } catch (e) {
+      btn.disabled = false;
+      $("#trmsg").innerHTML = `<span class="err">${esc(e.message)}</span>`;
+    }
+  });
 }
 
 loadCaps(); loadRuns();

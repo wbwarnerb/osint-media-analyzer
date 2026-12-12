@@ -145,3 +145,39 @@ def download_audio(url: str, out_dir: str | Path, progress: Callable[[str], None
         "webpage_url": info.get("webpage_url") or info_in["url"],
     }
     return path, meta
+
+
+def download_video(url: str, out_dir: str | Path, progress: Callable[[str], None] | None = None,
+                   max_height: int = 720) -> Path:
+    """Download the video stream (≤ max_height, no audio) for frame grabs. Returns the file path."""
+    info_in = parse_youtube_url(url)
+    out_dir = Path(out_dir)
+    say = progress or (lambda m: None)
+    have = sorted(out_dir.glob("source_video.*"))
+    if have:
+        return have[0]
+    opts = {
+        "format": f"bv*[height<={max_height}][ext=mp4]/bv*[height<={max_height}]/b[height<={max_height}]/b",
+        "outtmpl": str(out_dir / "source_video.%(ext)s"),
+        "noplaylist": True, "quiet": True, "no_warnings": True, "noprogress": True,
+        "restrictfilenames": True, "socket_timeout": 30, "retries": 3, "max_filesize": 2 * 1024 ** 3,
+    }
+    runtimes = {n: {} for n in ("deno", "node", "bun") if shutil.which(n)}
+    if runtimes:
+        opts["js_runtimes"] = runtimes
+    YDL = _ydl_class()
+    try:
+        with YDL(opts) as ydl:
+            say("Downloading YouTube video stream for frame grabs…")
+            info = ydl.extract_info(info_in["url"], download=True)
+            dl = (info.get("requested_downloads") or [{}])[0].get("filepath") or ydl.prepare_filename(info)
+    except Exception as e:
+        msg = ANSI.sub("", str(e)).replace("ERROR: ", "").strip().splitlines()
+        raise YouTubeError("YouTube video download failed: " + (msg[-1] if msg else type(e).__name__)[:300]) from e
+    path = Path(dl)
+    if not path.exists():
+        cands = sorted(out_dir.glob("source_video.*"))
+        if not cands:
+            raise YouTubeError("yt-dlp finished but produced no video file.")
+        path = cands[0]
+    return path
