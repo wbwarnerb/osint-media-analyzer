@@ -137,8 +137,9 @@ def _bottom_line(report, d) -> str:
     s = report.get("summary") or {}
     hyps = s.get("hypotheses") or []
     cl = report.get("claude") or {}
+    head = s.get("headline") or "Insufficient evidence for a location hypothesis."
     out = [f'<div class="bottomline"><div class="bl-label">Bottom line</div>'
-           f'<div class="bl-head">{e(s.get("headline") or "Insufficient evidence for a location hypothesis.")}</div>']
+           f'<div class="bl-head">{e(head)}</div>']
     if cl.get("status") == "ok" and cl.get("hypotheses"):
         h = cl["hypotheses"][0]
         out.append(f'<div class="bl-claude"><b>Claude synthesis, top hypothesis:</b> {e(h.get("location"))} '

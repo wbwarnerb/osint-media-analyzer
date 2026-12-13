@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>osint-analyzier · audio &amp; image geolocation workstation</title>
-<link rel="stylesheet" href="/static/style.css?v=10">
+<link rel="stylesheet" href="/static/style.css?v=14">
 </head>
 <body>
 <header>
@@ -239,9 +239,11 @@
       </section>
 
       <section class="dpanel" id="radarpanel">
-        <div class="dhead"><h2>Signal by detector</h2></div>
-        <svg id="radar" viewBox="-40 0 380 265" role="img" aria-label="How strongly each detector found something"></svg>
-        <p class="small muted">How strongly each detector found something (0 to 1). It shows where the evidence comes from, not which place it points to.</p>
+        <div class="dhead"><h2>Signal by detector</h2>
+          <span id="radarlayers" class="layers" role="group" aria-label="Layers shown" hidden>
+            <button type="button" data-layer="audio" aria-pressed="true"><i></i>Audio</button><button type="button" data-layer="visual" aria-pressed="true"><i></i>Visual</button></span></div>
+        <svg id="radar" viewBox="-95 0 490 265" role="img" aria-label="How strongly each audio detector and each kind of visual clue found something"></svg>
+        <p class="small muted">How strongly each audio detector and each kind of visual clue found something (0 to 1). It shows where the evidence comes from, not which place it points to.</p>
       </section>
 
       <section class="dpanel" id="foundpanel">
@@ -316,6 +318,6 @@
   </section>
 </main>
 </div>
-<script src="/static/app.js?v=13"></script>
+<script src="/static/app.js?v=21"></script>
 </body>
 </html>

@@ -289,3 +289,15 @@ def test_pdf_render_with_real_chrome(tmp_path):
            "summary": {"headline": "Test headline", "hypotheses": [], "evidence": []}}
     pdf = render_pdf(render_html(rep, tmp_path, tmp_path / "r.html"), tmp_path / "r.pdf")
     assert pdf.read_bytes()[:5] == b"%PDF-" and pdf.stat().st_size > 5000
+
+
+def test_summary_leads_with_visual_place_guess():
+    rep = {"detectors": {}, "visuals": {"images": [], "analysis": {
+        "status": "ok", "country": [{"name": "Japan", "confidence": 0.98}],
+        "region": [{"name": "Shibuya, Tokyo", "confidence": 0.9}],
+        "place_guess": {"description": "Shibuya Scramble Crossing, Tokyo", "confidence": 0.85}}}}
+    s = synthesis.heuristic_summary(rep)
+    top = s["hypotheses"][0]
+    assert top["place"] == "Shibuya Scramble Crossing, Tokyo"
+    assert top["confidence"] == 0.85  # Claude's own score for the place, not capped
+    assert s["headline"].startswith("Shibuya Scramble Crossing, Tokyo (")

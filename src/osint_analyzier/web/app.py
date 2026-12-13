@@ -62,6 +62,10 @@ def _job(run_id: str) -> dict:
     rp = d / "report.json" if d else None
     if rp and rp.exists():  # saved run (survives server restarts)
         rep = json.loads(rp.read_text())
+        try:  # rebuild the offline, rule-based summary so runs saved by older versions get current scoring
+            rep["summary"] = synthesis.heuristic_summary(rep)
+        except Exception:
+            pass  # keep the saved summary
         j = {"id": run_id, "status": "done", "log": [], "report": rep, "dir": str(d), "error": None,
              "file": (rep.get("input") or {}).get("file")}
         JOBS[run_id] = j

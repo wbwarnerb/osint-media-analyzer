@@ -964,24 +964,32 @@ const bestGrid = (gm) => gm && gm.grids && gm.grids.find((g) => g.overlay && ["m
 function renderDash(rep) {
   const s = rep.summary || {}, hyps = s.hypotheses || [], top = hyps[0] || {}, d = rep.detectors || {};
   const audio = !!(rep.input || {}).playback;
-  ["#lockpanel", "#livepanel", "#radarpanel", "#coverpanel"].forEach((id) => { $(id).hidden = !audio; });
+  ["#lockpanel", "#livepanel", "#coverpanel"].forEach((id) => { $(id).hidden = !audio; });
+  $("#radarpanel").hidden = !audio && !((rep.visuals || {}).images || []).length;
   // verdict
   const conf = Math.max(0, Math.min(1, +top.confidence || 0));
-  $("#vregion").textContent = top.region || (audio ? "No location yet" : "Images only");
-  $("#vcands").textContent = (top.candidates || []).slice(0, 8).join(", ");
+  // lead with the most specific place found; reports saved before "place" existed fall back to the vision place guess
+  const place = top.place || "";
+  $("#vregion").textContent = place || top.region || (audio ? "No location yet" : "Images only");
+  $("#vregion").title = place;
+  $("#vregion").classList.toggle("long", $("#vregion").textContent.length > 36);
+  $("#vcands").textContent = place
+    ? `${top.region}${top.candidates && top.candidates.length ? " · " + top.candidates.slice(0, 4).join(", ") : ""}`
+    : (top.candidates || []).slice(0, 8).join(", ");
   $("#gaugepct").textContent = hyps.length ? Math.round(conf * 100) + "%" : "–";
   const gt = top.time_utc ? `${String(top.time_utc).slice(0, 19).replace("T", " ")} UTC${top.time_local ? " · " + String(top.time_local).slice(11, 16) + " local" : ""}` : "";
   $("#vtime").hidden = !gt; $("#vtime").textContent = "Recording started " + gt;
-  $("#headline").textContent = s.headline || "";
+  $("#headline").textContent = place ? "" : s.headline || "";  // the title above already says it
   const colors = ["linear-gradient(90deg,var(--enf),var(--warn))", "var(--bird)", "var(--speech)", "var(--air)", "var(--muted)"];
   $("#hyps").innerHTML = hyps.slice(0, 4).map((h, i) => `<div class="hbar"><div class="lab"><span>${esc(h.region)} <span class="muted">· ${esc(h.basis || "")}</span></span><span class="v">${Math.round((+h.confidence || 0) * 100)}%</span></div>
     <div class="track"><div class="fill" data-w="${Math.round((+h.confidence || 0) * 100)}%" style="background:${colors[i] || colors[4]}"></div></div></div>`).join("");
   const grow = () => { $("#gaugearc").setAttribute("stroke-dasharray", `${(282.7 * conf).toFixed(1)} 400`); $$("#hyps .fill").forEach((f) => { f.style.width = f.dataset.w; }); };
   $("#gaugearc").setAttribute("stroke-dasharray", "0 400");
   if (MOTION) requestAnimationFrame(() => requestAnimationFrame(grow)); else grow();
+  if (!$("#radarpanel").hidden) renderRadar(rep);  // images-only runs still get the visual layer
   if (!audio) return;
   renderLock(gridMatch(rep));
-  renderLanes(rep); renderRadar(rep); renderFound(rep); renderCover(gridMatch(rep), d.enf);
+  renderLanes(rep); renderFound(rep); renderCover(gridMatch(rep), d.enf);
 }
 
 // grid-log lock-in: the recording's hum trace sweeps over the grid log at the best time and settles where they agree
@@ -1053,9 +1061,13 @@ function ensureAnalyser() {
 const BANDS = { bird: [1500, 10000], speech: [300, 3400], air: [20, 500], tone: [350, 2100] };
 const MIX = { mute: new Set(), solo: new Set() };
 function humFreqs() {
-  const f0 = +(((REPORT && REPORT.detectors && REPORT.detectors.enf) || {}).nominal_frequency);
-  const bases = f0 === 50 || f0 === 60 ? [f0] : [50, 60];  // an inconclusive hum gets both families
-  return bases.flatMap((b) => [...Array(8)].map((_, k) => b * (k + 1)));
+  // the same harmonics the ENF detector measures (1st to 4th); an inconclusive hum gets both families
+  const enf = (REPORT && REPORT.detectors && REPORT.detectors.enf) || {}, f0 = +enf.nominal_frequency;
+  const bases = f0 === 50 || f0 === 60 ? [f0] : [50, 60];
+  return bases.flatMap((b) => {
+    const rows = ((enf.harmonics || {})[String(b)] || []).map((r) => +r.frequency).filter((f) => f > 0);
+    return rows.length ? rows : [1, 2, 3, 4].map((k) => b * k);
+  });
 }
 function biquad(type, f, q) { const n = ACTX.createBiquadFilter(); n.type = type; n.frequency.value = f; if (q) n.Q.value = q; return n; }
 function muteStage(k) {
@@ -1151,7 +1163,9 @@ function renderLanes(rep) {
   const seg = (a, b, label, title, cls = "") => `<button class="seg ${cls}" style="left:${pct(a)};width:${wid(a, b)}" data-t="${+a || 0}" title="${esc(title || label)}">${esc(label)}</button>`;
   const enf = d.enf || {}, tr = enf.track || {}, bio = d.bioacoustics || {}, sp = d.speech || {}, ac = d.aircraft || {}, to = d.tones || {};
   const lanes = [
-    ["enf", "ENF hum", enf.status === "ok" && enf.nominal_frequency ? [seg((tr.times || [0])[0] || 0, (tr.times || []).slice(-1)[0] || dur, `${enf.nominal_frequency} Hz hum`, enf.interpretation)] : [], enf.status],
+    ["enf", "ENF hum", enf.status === "ok" && enf.nominal_frequency ? [[50, 60].includes(enf.nominal_frequency)
+      ? seg((tr.times || [0])[0] || 0, (tr.times || []).slice(-1)[0] || dur, `${enf.nominal_frequency} Hz hum`, enf.interpretation)
+      : seg(0, dur, "Hum inconclusive: no clear 50 or 60 Hz", enf.interpretation, "ev")] : [], enf.status],
     ["bird", "BirdNET", mergeDets((bio.birdnet || {}).detections || []).map((x) => seg(x.start, x.end,
       `${x.label}${x.n > 1 ? " ×" + x.n : ""}`, `${x.label}${x.kind === "sound_event" ? " (sound event, not a species)" : ""} · best ${num(x.conf)} · ${fmtT(x.start)}–${fmtT(x.end)}`, x.kind === "sound_event" ? "ev" : "")), bio.status],
     ["speech", "Speech", (sp.segments || []).map((x) => seg(x.start, x.end, x.text, `${fmtT(x.start)} ${x.text}`)), sp.status],
@@ -1193,16 +1207,46 @@ function strengths(rep) {
     ["Aircraft", maxc(ac.events)], ["Tones", Math.max(maxc(to.phone_tones), maxc(to.sirens))],
   ];
 }
+// what the screengrabs / frames contributed, on the same 0-1 scale as the audio detectors
+function visualStrengths(rep) {
+  const v = rep.visuals || {}, a = v.analysis || {}, ok = a.status === "ok", o = v.osm || {};
+  const maxc = (xs) => Math.max(0, ...(xs || []).map((x) => +x.confidence || 0));
+  return [
+    ["Country", ok ? maxc(a.country) : 0], ["Region", ok ? maxc(a.region) : 0],
+    ["Exact place", ok ? +((a.place_guess || {}).confidence) || 0 : 0],
+    ["Map match", o.status === "ok" ? maxc((o.candidates || []).slice(0, 1)) : 0],
+    ["Photo GPS", (v.images || []).some((x) => (x.exif || {}).gps) ? 0.9 : 0],
+  ];
+}
+let RADAR_LAYERS = { audio: true, visual: true };
 function renderRadar(rep) {
-  const v = strengths(rep), pt = (k, r) => { const a = -Math.PI / 2 + k * Math.PI / 3; return [150 + Math.cos(a) * r, 132 + Math.sin(a) * r]; };
-  const poly = (f) => v.map((_, k) => pt(k, f(k)).map((x) => x.toFixed(1)).join(",")).join(" ");
+  const hasA = !!(rep.input || {}).playback, hasV = ((rep.visuals || {}).images || []).length > 0;
+  $("#radarlayers").hidden = !(hasA && hasV);
+  const showA = hasA && (RADAR_LAYERS.audio || !hasV), showV = hasV && (RADAR_LAYERS.visual || !hasA);
+  $$("#radarlayers button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.layer === "audio" ? showA : showV));
+  // one set of axes per layer that is on; each layer's shape sits on its own axes and stays at the centre on the other's
+  const axes = [...(showA ? strengths(rep).map(([l, x]) => [l, x, "audio"]) : []), ...(showV ? visualStrengths(rep).map(([l, x]) => [l, x, "visual"]) : [])];
+  const n = Math.max(3, axes.length), cx = 150, cy = 132;
+  const pt = (k, r) => { const a = -Math.PI / 2 + (k * 2 * Math.PI) / n; return [cx + Math.cos(a) * r, cy + Math.sin(a) * r]; };
+  const poly = (f) => [...Array(n)].map((_, k) => pt(k, f(k)).map((x) => x.toFixed(1)).join(",")).join(" ");
+  const layerPoly = (layer) => poly((k) => (axes[k] && axes[k][2] === layer ? 105 * Math.max(0.03, Math.min(1, axes[k][1])) : 2));
   $("#radar").innerHTML = [35, 70, 105].map((r) => `<polygon class="ring" points="${poly(() => r)}"/>`).join("") +
-    `<polygon class="shape" id="radarshape" points="${poly(() => 2)}"/>` +
-    v.map(([label, val], k) => { const [x, y] = pt(k, 122); return `<text x="${x.toFixed(0)}" y="${(y + 4).toFixed(0)}" text-anchor="middle">${esc(label)} ${num(val, 1)}</text>`; }).join("");
-  const full = poly((k) => 105 * Math.max(0.03, Math.min(1, v[k][1])));
-  const go = () => $("#radarshape").setAttribute("points", full);
+    [...Array(n)].map((_, k) => { const [x, y] = pt(k, 105); return `<line class="spoke" x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}"/>`; }).join("") +
+    (showA ? `<polygon class="shape audio" data-to="${layerPoly("audio")}" points="${poly(() => 2)}"/>` : "") +
+    (showV ? `<polygon class="shape visual" data-to="${layerPoly("visual")}" points="${poly(() => 2)}"/>` : "") +
+    axes.map(([label, val, layer], k) => {
+      const [x, y] = pt(k, 120), anchor = Math.abs(x - cx) < 8 ? "middle" : x > cx ? "start" : "end";
+      return `<text class="${layer}" x="${x.toFixed(0)}" y="${(y + 4).toFixed(0)}" text-anchor="${anchor}">${esc(label)} ${num(val, 1)}</text>`;
+    }).join("");
+  const go = () => $$("#radar .shape").forEach((p) => p.setAttribute("points", p.dataset.to));
   if (MOTION) requestAnimationFrame(() => requestAnimationFrame(go)); else go();
 }
+$$("#radarlayers button").forEach((b) => b.addEventListener("click", () => {
+  const k = b.dataset.layer, other = k === "audio" ? "visual" : "audio";
+  RADAR_LAYERS[k] = !RADAR_LAYERS[k];
+  if (!RADAR_LAYERS[k] && !RADAR_LAYERS[other]) RADAR_LAYERS[other] = true;  // keep at least one layer on
+  if (REPORT) renderRadar(REPORT);
+}));
 function renderFound(rep) {
   const d = rep.detectors || {};
   const rows = [["enf", "ENF mains hum", d.enf, "#enfcard"], ["bird", "Birds & wildlife", d.bioacoustics, "#biocard"], ["speech", "Speech", d.speech, "#speechcard"],

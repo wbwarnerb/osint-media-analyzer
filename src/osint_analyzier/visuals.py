@@ -439,11 +439,17 @@ def summary_hypotheses(report: dict) -> tuple[list[dict], list[dict]]:
         regs = [r for r in a.get("region") or [] if r.get("name")]
         cs = [c for c in a.get("country") or [] if c.get("name")]
         best = (regs or cs or [{}])[0]
-        if best:
-            hy.append({"region": "Visual clues (Claude vision)", "basis": "images",
-                       "candidates": [r["name"] for r in (regs or cs)[:6]],
-                       "confidence": round(min(0.75, float(best.get("confidence") or 0) * 0.85), 3)})
         pg = a.get("place_guess") or {}
+        if best:
+            # Score it as Claude rated the answer the summary leads with: the specific place when there is one,
+            # else the best region or country. Images usually pin a location far more tightly than audio does.
+            h = {"region": "Visual clues (Claude vision)", "basis": "images",
+                 "candidates": [r["name"] for r in (regs or cs)[:6]],
+                 "confidence": round(float(best.get("confidence") or 0), 3)}
+            if pg.get("description"):  # the most specific answer, so the summary can lead with it
+                h["place"] = pg["description"]
+                h["confidence"] = round(float(pg.get("confidence") or h["confidence"]), 3)
+            hy.append(h)
         if pg.get("description"):
             ev.append({"detector": "visuals", "weight": pg.get("confidence") or 0.3,
                        "finding": f"Place guess: {pg['description']}", "detail": pg.get("why")})

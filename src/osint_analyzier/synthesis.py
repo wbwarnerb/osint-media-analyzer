@@ -130,7 +130,8 @@ def heuristic_summary(report: dict) -> dict:
     hyps += v_hy
     hyps.sort(key=lambda h: h["confidence"], reverse=True)
     return {"evidence": evidence, "hypotheses": hyps,
-            "headline": hyps[0]["region"] + ": " + ", ".join(map(str, hyps[0]["candidates"][:6])) if hyps else
+            "headline": (f'{hyps[0]["place"]} ({hyps[0]["region"]})' if hyps and hyps[0].get("place") else
+                         hyps[0]["region"] + ": " + ", ".join(map(str, hyps[0]["candidates"][:6]))) if hyps else
             "Insufficient audio evidence for a geolocation hypothesis."}
 
 

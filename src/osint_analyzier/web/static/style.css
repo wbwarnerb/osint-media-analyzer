@@ -1,7 +1,7 @@
 /* Indigo Night palette. Each detector has one colour used everywhere it appears. */
 :root{--bg:#14122B;--card:#1E1B3A;--card2:#1A1733;--raised:#2A2650;--line:#36316A;--fg:#EEEBFF;--muted:#A9A3D6;
   --acc:#7C5CFF;--acc2:#4CC3FF;--onacc:#FFFFFF;--glow:rgba(124,92,255,.45);--ok:#3EE6B0;--warn:#FFB547;--bad:#FF6B81;
-  --enf:#FF7A59;--bird:#3EE6B0;--speech:#4CC3FF;--air:#E05CFF;--tone:#F5E663;--input:#161430;--off:#4A4570}
+  --enf:#FF7A59;--bird:#3EE6B0;--speech:#4CC3FF;--air:#E05CFF;--tone:#F5E663;--input:#161430;--off:#4A4570;--vis:#FFB547}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{margin:0}
@@ -206,9 +206,17 @@ tr.dismissed .xbtn:hover{color:var(--ok);border-color:var(--ok)}
 .lane .seg:hover{background:color-mix(in srgb,var(--c) 55%,transparent)}
 .lane .none{font-size:11.5px;color:var(--muted)}
 .lanehead{position:absolute;top:0;bottom:0;width:2px;background:#FF5C8A;box-shadow:0 0 12px #FF5C8A;pointer-events:none;left:var(--lnw)}
-#radar{width:100%;max-width:330px;margin:0 auto;display:block}
-#radar .ring{fill:none;stroke:var(--line)}#radar .shape{fill:var(--acc);fill-opacity:.28;stroke:var(--acc);stroke-width:2;transition:all 1.2s cubic-bezier(.2,.8,.2,1)}
-#radar text{font:11.5px "Inter",sans-serif;fill:var(--muted)}
+#radar{width:100%;max-width:400px;margin:0 auto;display:block}
+#radar .ring{fill:none;stroke:var(--line)}#radar .spoke{stroke:var(--line);stroke-opacity:.5}
+#radar .shape{fill:var(--acc);fill-opacity:.28;stroke:var(--acc);stroke-width:2;stroke-linejoin:round;transition:all 1.2s cubic-bezier(.2,.8,.2,1)}
+#radar .shape.visual{fill:var(--vis);fill-opacity:.24;stroke:var(--vis);mix-blend-mode:screen}
+#radar text{font:13.5px "Inter",sans-serif;fill:var(--muted)}#radar text.visual{fill:color-mix(in srgb,var(--vis) 75%,var(--muted))}
+.layers{display:inline-flex;gap:.3rem}
+.layers button{display:inline-flex;align-items:center;gap:.35rem;padding:.2rem .6rem;border-radius:999px;font-size:12px;background:transparent;color:var(--muted);border:1px solid var(--line)}
+.layers button i{width:9px;height:9px;border-radius:50%;border:2px solid var(--c)}
+.layers button[data-layer=audio]{--c:var(--acc)}.layers button[data-layer=visual]{--c:var(--vis)}
+.layers button[aria-pressed=true]{color:var(--fg);border-color:var(--c);background:color-mix(in srgb,var(--c) 16%,transparent)}
+.layers button[aria-pressed=true] i{background:var(--c)}
 .found{display:flex;gap:.7rem;align-items:flex-start;padding:.55rem .2rem;border-bottom:1px solid var(--line);cursor:pointer;border-radius:8px}
 .found:hover{background:var(--raised)}.found:last-child{border-bottom:0}
 .found i{flex:none;width:10px;height:10px;border-radius:50%;margin-top:.35rem;background:var(--c)}
@@ -241,3 +249,6 @@ body.nomotion *{transition:none!important;animation:none!important}
 .rvframe .rm{position:absolute;top:6px;right:6px;padding:.1rem .45rem;font-size:12px;background:rgba(0,0,0,.6);border:0}
 .rvframe .open{margin-left:auto;font-size:12px}
 textarea{background:var(--input);border:1px solid var(--line);color:var(--fg);border-radius:10px;padding:.55rem .7rem;font:inherit;width:100%}
+
+.vregion.long{font-size:19px;line-height:1.25}
+.vregion{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
