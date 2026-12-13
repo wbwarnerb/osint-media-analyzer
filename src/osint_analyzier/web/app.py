@@ -586,11 +586,27 @@ def api_vis_analyze(run_id: str, req: VisAnalyzeReq, model: str | None = None):
         res = {"status": "error", "error": str(e)}
     v = visuals.state(j["report"])
     if res.get("status") == "ok":
+        if (res.get("place_guess") or {}).get("description"):
+            visuals.locate_place(res)  # best effort: a pin for the map when Claude gave no coordinates
         v["analysis"] = res
         if v.get("osm"):
             v["osm"]["stale"] = True
     out = _vis_save(j)
     out["result"] = res
+    return out
+
+
+@app.post("/api/runs/{run_id}/visuals/locate")
+def api_vis_locate(run_id: str):
+    """Find coordinates for the vision place guess (runs analysed before Claude was asked for them)."""
+    j = _vis_job(run_id)
+    a = (visuals.state(j["report"]) or {}).get("analysis") or {}
+    if a.get("status") != "ok" or not (a.get("place_guess") or {}).get("description"):
+        raise HTTPException(409, "This run has no visual place guess to locate")
+    (a["place_guess"] or {}).pop("coords", None)
+    pg = visuals.locate_place(a)
+    out = _vis_save(j)
+    out["place_guess"] = pg
     return out
 
 

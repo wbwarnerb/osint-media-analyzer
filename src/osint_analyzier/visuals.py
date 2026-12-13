@@ -311,6 +311,76 @@ def geocode_area(area: str, client: httpx.Client) -> dict:
     return {"name": h.get("display_name"), "bbox": [s, w, n, e], "lat": float(h["lat"]), "lon": float(h["lon"])}
 
 
+_NOT_PLACE = re.compile(r"^(outside|looking|near|in front|facing|across|opposite|filmed|shot|taken|seen|during|at night|toward|towards|with|by the)\b", re.I)
+
+
+def place_queries(analysis: dict) -> list[tuple[str, str]]:
+    """Geocoding queries for the vision place guess, most specific first, as (query, precision).
+    "1300 block of Third Street Promenade, Santa Monica, CA, outside Zumiez" -> "Third Street Promenade, Santa Monica, CA"."""
+    pg = analysis.get("place_guess") or {}
+    parts = []
+    for p in (pg.get("description") or "").split(","):
+        p = re.sub(r"^\s*(the\s+)?\d+\s*(block|hundred block)\s+of\s+", "", p.strip(), flags=re.I)
+        p = re.sub(r"\s*\(.*?\)\s*", " ", p).strip()
+        if p and not _NOT_PLACE.match(p):
+            parts.append(p)
+    qs = []
+    for k in (3, 2):
+        if len(parts) >= k:
+            qs.append((", ".join(parts[:k]), "place"))
+    if len(parts) == 1:
+        qs.append((parts[0], "place"))
+    area = ((analysis.get("osm_search") or {}).get("area") or "").strip()
+    if area:
+        qs.append((area, "area"))
+    for r in analysis.get("region") or []:
+        if r.get("name"):
+            qs.append((r["name"], "area"))
+    seen, out = set(), []
+    for q, prec in qs:
+        if q.lower() not in seen:
+            seen.add(q.lower()); out.append((q, prec))
+    return out[:5]
+
+
+def locate_place(analysis: dict, client: httpx.Client | None = None, pause_s: float = 1.0) -> dict:
+    """Put coordinates on the vision place guess when Claude gave none, via OpenStreetMap Nominatim.
+    Only the place description (text, never images) is sent. Updates and returns analysis["place_guess"]."""
+    pg = analysis.get("place_guess") or {}
+    try:
+        lat, lon = float(pg.get("lat")), float(pg.get("lon"))
+        if abs(lat) <= 90 and abs(lon) <= 180:
+            pg.setdefault("coords", {"source": "Claude vision", "precision": "place"})
+            return pg
+    except (TypeError, ValueError):
+        pass
+    if not pg.get("description"):
+        return pg
+    own = client is None
+    client = client or httpx.Client(timeout=30, headers={"User-Agent": UA})
+    try:
+        for i, (q, prec) in enumerate(place_queries(analysis)):
+            if i and pause_s:
+                import time
+                time.sleep(pause_s)  # Nominatim's usage policy: at most one request a second
+            try:
+                g = geocode_area(q, client)
+            except ValueError:
+                continue
+            pg["lat"], pg["lon"] = round(g["lat"], 6), round(g["lon"], 6)
+            pg["coords"] = {"source": "OpenStreetMap", "query": q, "precision": prec, "match": g.get("name")}
+            break
+        else:
+            pg["coords"] = {"source": "OpenStreetMap", "error": "No match for the place guess"}
+    except httpx.HTTPError as ex:
+        pg["coords"] = {"source": "OpenStreetMap", "error": f"OpenStreetMap request failed: {ex}"}
+    finally:
+        if own:
+            client.close()
+    analysis["place_guess"] = pg
+    return pg
+
+
 def overpass_names(names: list[str], bbox: list[float], client: httpx.Client) -> dict[str, list[dict]]:
     pats = {n: name_pattern(n) for n in names}
     pats = {n: p for n, p in pats.items() if p}

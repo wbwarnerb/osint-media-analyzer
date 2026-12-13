@@ -1364,12 +1364,22 @@ function locationEvidence(rep, W) {
   if (a.status === "ok") {
     (a.country || []).forEach((c) => { const r = resolvePlace(c.name, W); (r && r.iso || []).forEach((iso) => add(iso, +c.confidence || 0, "Visual clues")); });
     const pg = a.place_guess || {};
-    if (Number.isFinite(+pg.lat) && Number.isFinite(+pg.lon) && pg.lat !== null && pg.lon !== null && Math.abs(pg.lat) <= 90 && Math.abs(pg.lon) <= 180)
-      pins.push({ lat: +pg.lat, lon: +pg.lon, label: `${pg.description} (${pct(pg.confidence)})`, kind: "place" });
+    if (Number.isFinite(+pg.lat) && Number.isFinite(+pg.lon) && pg.lat !== null && pg.lon !== null && Math.abs(pg.lat) <= 90 && Math.abs(pg.lon) <= 180) {
+      const cs = pg.coords || {}, approx = cs.precision === "area";
+      pins.push({ lat: +pg.lat, lon: +pg.lon, kind: "place", precise: !approx,
+        label: `${pg.description} (${pct(pg.confidence)})${approx ? ` · pinned at the area "${cs.query}", not the exact spot` : cs.source === "OpenStreetMap" ? " · located with OpenStreetMap" : ""}` });
+    }
   }
   (v.images || []).forEach((x) => { const g = (x.exif || {}).gps; if (g) pins.push({ lat: g.lat, lon: g.lon, label: `Photo GPS in ${x.file}`, kind: "gps" }); });
   ((v.osm || {}).candidates || []).slice(0, 3).forEach((c) => pins.push({ lat: c.lat, lon: c.lon, label: `Map match: ${c.matched} of ${c.of} businesses`, kind: "osm" }));
   return { C, pins };
+}
+// the built-in outlines stop at country level: street-level detail opens in a full map (a link the user clicks, nothing loads)
+const OSM_SITE = "https://www.openstreetmap.org/", GMAPS_SITE = "https://www.google.com/maps/search/";
+function streetLinks(p) {
+  const la = (+p.lat).toFixed(6), lo = (+p.lon).toFixed(6);
+  return ` · <a target="_blank" rel="noopener noreferrer" href="${OSM_SITE}?mlat=${la}&amp;mlon=${lo}#map=18/${la}/${lo}">OpenStreetMap ↗</a>` +
+    ` · <a target="_blank" rel="noopener noreferrer" href="${GMAPS_SITE}?api=1&amp;query=${la},${lo}">Google Maps ↗</a>`;
 }
 const MAPV = { fit: true, box: null, world: [0, 0, 360, 142], raf: null };
 async function renderMap(rep) {
@@ -1391,10 +1401,22 @@ async function renderMap(rep) {
   const strong = Object.entries(C).filter(([, c]) => c.score >= max * 0.6).map(([iso]) => $(`#worldmap path[data-iso="${iso}"]`)).filter(Boolean);
   let bx = null;
   const grow = (x0, y0, x1, y1) => { bx = bx ? [Math.min(bx[0], x0), Math.min(bx[1], y0), Math.max(bx[2], x1), Math.max(bx[3], y1)] : [x0, y0, x1, y1]; };
-  strong.forEach((p) => { const b = p.getBBox(); if (b.width < 120) grow(b.x, b.y, b.x + b.width, b.y + b.height); });  // skip huge (Russia-size) shapes
-  pins.forEach((p) => { const [x, y] = px(+p.lon, +p.lat); grow(x - 2, y - 2, x + 2, y + 2); });
+  // a pin for the place itself (or photo GPS) beats country outlines: zoom straight to it
+  const focus = pins.filter((p) => p.kind === "gps" || p.kind === "place");
+  let minW = 48;
+  if (focus.length) {
+    focus.forEach((p) => { const [x, y] = px(+p.lon, +p.lat); grow(x, y, x, y); });
+    minW = focus.some((p) => p.kind === "gps" || p.precise) ? 10 : 22;
+  } else {
+    strong.forEach((p) => {
+      const b = p.getBBox(), c = (W.byIso[p.dataset.iso] || {}).c;
+      // countries with far-flung parts (the US with Alaska, France with Guiana) zoom on their main body
+      if (b.width < 70) grow(b.x, b.y, b.x + b.width, b.y + b.height); else if (c) grow(c[0] - 22, c[1] - 11, c[0] + 22, c[1] + 11);
+    });
+    pins.forEach((p) => { const [x, y] = px(+p.lon, +p.lat); grow(x - 2, y - 2, x + 2, y + 2); });
+  }
   if (bx) {
-    let w = Math.max(48, (bx[2] - bx[0]) * 1.5), h = Math.max(19, (bx[3] - bx[1]) * 1.5);
+    let w = Math.max(minW, (bx[2] - bx[0]) * 1.5), h = Math.max(minW * 142 / 360, (bx[3] - bx[1]) * 1.5);
     if (w / h > 360 / 142) h = w * 142 / 360; else w = h * 360 / 142;
     if (w >= 300) MAPV.box = null;  // spread across the globe: the world view already shows it
     else {
@@ -1403,13 +1425,19 @@ async function renderMap(rep) {
     }
   } else MAPV.box = null;
   $("#mapfit").hidden = !MAPV.box;
+  // runs analysed before place guesses got coordinates: offer to look the place up
+  const a = (rep.visuals || {}).analysis || {}, pg = a.status === "ok" ? a.place_guess || {} : {};
+  const needPin = !!pg.description && !pins.some((p) => p.kind === "place");
+  $("#maplocate").hidden = !needPin;
+  $("#maplocate").textContent = (pg.coords || {}).error ? "Try pinning again" : "Pin this place";
+  $("#maplocate").title = (pg.coords || {}).error ? pg.coords.error : `Look up "${pg.description || ""}" in OpenStreetMap. Only the place text is sent.`;
   $("#mapempty").hidden = !!(max || pins.length);
   setMapView(MAPV.fit && MAPV.box ? MAPV.box : MAPV.world, true);
   const top = Object.entries(C).sort((a, b) => b[1].score - a[1].score).slice(0, 5);
   list.innerHTML = top.map(([iso, c]) => `<div class="mrow" data-iso="${iso}"><b>${esc((W.byIso[iso] || {}).name || iso)}</b>
       <span class="mbar"><i style="width:${Math.round(c.score * 100)}%"></i></span><span class="v">${Math.round(c.score * 100)}%</span>
       <small>${esc([...c.sources].join(" · "))}</small></div>`).join("") +
-    (pins.length ? `<div class="mpins small muted">${pins.slice(0, 3).map((p) => `<span class="pinkey ${p.kind}"></span>${esc(p.label)}`).join("<br>")}</div>` : "");
+    (pins.length ? `<div class="mpins small muted">${pins.slice(0, 3).map((p) => `<span class="pinkey ${p.kind}"></span>${esc(p.label)}${streetLinks(p)}`).join("<br>")}</div>` : "");
   $$("#maplist .mrow").forEach((r) => {
     const p = $(`#worldmap path[data-iso="${r.dataset.iso}"]`);
     r.addEventListener("mouseenter", () => p && p.classList.add("hover")); r.addEventListener("mouseleave", () => p && p.classList.remove("hover"));
@@ -1431,6 +1459,17 @@ function setMapView(to, instant) {
   };
   MAPV.raf = requestAnimationFrame(step);
 }
+$("#maplocate").addEventListener("click", async () => {
+  const b = $("#maplocate"), run = RUN; b.disabled = true; b.textContent = "Locating…";
+  try {
+    const r = await api(runUrl("/visuals/locate"), { method: "POST" });
+    if (run !== RUN) return;
+    REPORT.visuals = r.visuals; REPORT.summary = r.summary; MAPV.fit = true;
+    await renderMap(REPORT);
+    if ((r.place_guess.coords || {}).error) b.title = r.place_guess.coords.error;
+  } catch (e) { b.textContent = "Try pinning again"; b.title = e.message; }
+  finally { b.disabled = false; }
+});
 $("#mapfit").addEventListener("click", () => { MAPV.fit = true; if (MAPV.box) setMapView(MAPV.box); $("#mapfit").setAttribute("aria-pressed", true); $("#mapworld").setAttribute("aria-pressed", false); });
 $("#mapworld").addEventListener("click", () => { MAPV.fit = false; setMapView(MAPV.world); $("#mapworld").setAttribute("aria-pressed", true); $("#mapfit").setAttribute("aria-pressed", false); });
 

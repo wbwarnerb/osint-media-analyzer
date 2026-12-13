@@ -301,3 +301,29 @@ def test_summary_leads_with_visual_place_guess():
     assert top["place"] == "Shibuya Scramble Crossing, Tokyo"
     assert top["confidence"] == 0.85  # Claude's own score for the place, not capped
     assert s["headline"].startswith("Shibuya Scramble Crossing, Tokyo (")
+
+
+def test_place_queries_strip_non_place_clauses():
+    a = {"place_guess": {"description": "1300 block of Third Street Promenade, Santa Monica, CA, outside Zumiez at 1344, looking toward Zara"},
+         "osm_search": {"area": "Santa Monica, California"}, "region": [{"name": "Santa Monica, Los Angeles County, California"}]}
+    qs = visuals.place_queries(a)
+    assert qs[0] == ("Third Street Promenade, Santa Monica, CA", "place")
+    assert ("Santa Monica, California", "area") in qs
+
+
+def test_locate_place_geocodes_and_keeps_claude_coords():
+    seen = []
+
+    def handler(req):
+        q = req.url.params["q"]; seen.append(q)
+        if q.startswith("Third Street Promenade, Santa Monica, CA"):
+            return httpx.Response(200, json=[{"lat": "34.0164", "lon": "-118.4965", "boundingbox": ["34", "34.1", "-118.5", "-118.4"], "display_name": "Third Street Promenade"}])
+        return httpx.Response(200, json=[])
+
+    a = {"place_guess": {"description": "Third Street Promenade, Santa Monica, CA, outside Zumiez"}}
+    pg = visuals.locate_place(a, client=httpx.Client(transport=httpx.MockTransport(handler)), pause_s=0)
+    assert (pg["lat"], pg["lon"]) == (34.0164, -118.4965) and pg["coords"]["precision"] == "place"
+    assert seen == ["Third Street Promenade, Santa Monica, CA"]
+    b = {"place_guess": {"description": "Shibuya Crossing", "lat": 35.66, "lon": 139.70}}
+    pg = visuals.locate_place(b, client=httpx.Client(transport=httpx.MockTransport(lambda r: 1 / 0)))
+    assert pg["coords"]["source"] == "Claude vision"  # no lookup when Claude already gave coordinates
