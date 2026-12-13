@@ -263,7 +263,6 @@ function seek(t, play) {
   if (!player.src) return;
   const go = () => { player.currentTime = Math.max(0, t); if (play) player.play().catch(() => {}); };
   if (player.readyState >= 1) go(); else player.addEventListener("loadedmetadata", go, { once: true });
-  $("#player").scrollIntoView({ block: "nearest", behavior: "smooth" });
 }
 function updatePlayhead() {
   const ph = $("#playhead");
@@ -291,7 +290,7 @@ function render(rep) {
   const kind = { youtube: "YouTube audio", instagram: "Instagram", images: "Images-only run" }[src.type] || "Uploaded file";
   $("#runmeta").textContent = imagesOnly ? `${kind} · ${((rep.visuals || {}).images || []).length} image(s) · no audio analysed · run ${RUN}`
     : `${kind} · ${fmtT(inp.duration_s)} analysed · ${inp.sample_rate} Hz · run ${RUN}`;
-  player.style.display = imagesOnly ? "none" : ""; $(".player-card > .small.muted").style.display = imagesOnly ? "none" : "";
+  $("#transport").hidden = imagesOnly; $("#playhint").hidden = imagesOnly;
   if (imagesOnly) { player.removeAttribute("src"); player.load(); } else { player.src = runUrl("/audio"); player.load(); }
   $("#htmlreport").href = runUrl("/report.html");
   $("#htmldl").href = runUrl("/report.html?download=1");
@@ -1147,8 +1146,13 @@ function drawScope() {
   if (!live) { ctx.fillStyle = cssVar("--muted"); ctx.font = `${13 * DPR}px Inter, sans-serif`; ctx.fillText(MOTION ? "Press play to see the live waveform" : "Motion is off (the player still works)", 14 * DPR, 22 * DPR); }
 }
 function scopeLoop() { drawScope(); updateLaneHead(); SCOPERAF = player.paused ? null : requestAnimationFrame(scopeLoop); }
-player.addEventListener("play", () => { ensureAnalyser(); if (ACTX && ACTX.state === "suspended") ACTX.resume(); $("#liveplay").textContent = "❚❚"; $("#liveplay").setAttribute("aria-label", "Pause"); if (!SCOPERAF) scopeLoop(); });
-player.addEventListener("pause", () => { $("#liveplay").textContent = "▶"; $("#liveplay").setAttribute("aria-label", "Play"); drawScope(); updateLaneHead(); });
+// one audio element, two play buttons: the waveform panel's and the small one in the sticky header
+const playBtns = () => [$("#liveplay"), $("#miniplay")];
+const setPlayBtns = (playing) => playBtns().forEach((b) => { b.textContent = playing ? "❚❚" : "▶"; b.setAttribute("aria-label", playing ? "Pause" : "Play"); });
+player.addEventListener("play", () => { ensureAnalyser(); if (ACTX && ACTX.state === "suspended") ACTX.resume(); setPlayBtns(true); if (!SCOPERAF) scopeLoop(); });
+player.addEventListener("pause", () => { setPlayBtns(false); drawScope(); updateLaneHead(); });
+player.addEventListener("ended", () => setPlayBtns(false));
+player.addEventListener("loadstart", () => setPlayBtns(false));
 ["timeupdate", "seeked"].forEach((ev) => player.addEventListener(ev, updateLaneHead));
 // BirdNET scores 3-second windows, so one bird or voice shows up as a run of identical hits: merge them
 function mergeDets(dets) {
@@ -1160,7 +1164,7 @@ function mergeDets(dets) {
   });
   return out;
 }
-$("#liveplay").addEventListener("click", () => { if (!player.src) return; player.paused ? player.play().catch(() => {}) : player.pause(); });
+playBtns().forEach((b) => b.addEventListener("click", () => { if (!player.src) return; player.paused ? player.play().catch(() => {}) : player.pause(); }));
 
 let LANEDUR = 0;
 function renderLanes(rep) {
@@ -1200,6 +1204,7 @@ function updateLaneHead() {
   const f = Math.max(0, Math.min(1, player.currentTime / LANEDUR));
   h.style.left = `calc(var(--lnw) + (100% - var(--lnw)) * ${f.toFixed(4)})`;
   $("#liveclock").textContent = `${fmtT(player.currentTime)} / ${fmtT(LANEDUR)}`;
+  $("#miniclock").textContent = `${fmtT(player.currentTime)} / ${fmtT(LANEDUR)}`;
 }
 
 function strengths(rep) {

@@ -273,3 +273,7 @@ textarea{background:var(--input);border:1px solid var(--line);color:var(--fg);bo
 .mrow .v{text-align:right;font-variant-numeric:tabular-nums}
 .mpins{margin-top:.3rem;line-height:1.6}.pinkey{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--vis);margin-right:.4rem}
 .pinkey.gps{background:var(--ok)}.pinkey.osm{background:var(--acc2)}
+
+.transport{display:inline-flex;align-items:center;gap:.5rem;margin-right:.4rem}
+.playbtn.sm{width:34px;height:34px;font-size:12px}
+#miniclock{min-width:7.5em;color:var(--muted)}

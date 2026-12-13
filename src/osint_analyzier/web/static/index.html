@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>osint-analyzier · audio &amp; image geolocation workstation</title>
-<link rel="stylesheet" href="/static/style.css?v=16">
+<link rel="stylesheet" href="/static/style.css?v=17">
 </head>
 <body>
 <header>
@@ -185,6 +185,7 @@
   <section id="results" hidden>
     <section class="card player-card">
       <div class="row">
+        <span class="transport" id="transport"><button id="miniplay" class="playbtn sm" aria-label="Play">▶</button><span id="miniclock" class="mono small">0:00</span></span>
         <div class="runid"><b id="runtitle"></b><div class="muted small" id="runmeta"></div></div>
         <span class="spacer"></span>
         <button id="motionbtn" class="btn tiny" aria-pressed="true" title="Turn animations on or off">Motion: on</button>
@@ -198,8 +199,8 @@
           </div>
         </details>
       </div>
-      <audio id="player" controls preload="metadata"></audio>
-      <div class="small muted">Click any <span class="tslink">▶ time</span> or timeline event (aircraft passes, bird detections, transcript) to jump there and play.</div>
+      <audio id="player" preload="metadata"></audio>
+      <div class="small muted" id="playhint">Click any <span class="tslink">▶ time</span> or timeline event (aircraft passes, bird detections, transcript) to jump there and play. ▶ above plays or pauses from anywhere on the page.</div>
     </section>
 
     <div class="dash" id="dash">
@@ -328,6 +329,6 @@
   </section>
 </main>
 </div>
-<script src="/static/app.js?v=24"></script>
+<script src="/static/app.js?v=25"></script>
 </body>
 </html>
