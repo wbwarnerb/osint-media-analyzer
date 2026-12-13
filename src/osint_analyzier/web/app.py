@@ -589,8 +589,12 @@ def api_vis_analyze(run_id: str, req: VisAnalyzeReq, model: str | None = None):
         if (res.get("place_guess") or {}).get("description"):
             visuals.locate_place(res)  # best effort: a pin for the map when Claude gave no coordinates
         v["analysis"] = res
-        if v.get("osm"):
-            v["osm"]["stale"] = True
+        v.pop("osm", None)
+        area, names = visuals.business_request(res)
+        if area and names:  # where in that city the businesses on the signs are, straight into the report
+            v["business"] = visuals.business_search(area, names, analysis=res, model=model)
+        else:
+            v.pop("business", None)
     out = _vis_save(j)
     out["result"] = res
     return out
@@ -610,22 +614,18 @@ def api_vis_locate(run_id: str):
     return out
 
 
-class OsmReq(BaseModel):
+class BusinessReq(BaseModel):
     area: str
     names: list[str]
-    radius_m: float = 250.0
 
 
-@app.post("/api/runs/{run_id}/visuals/geo")
-def api_vis_geo(run_id: str, req: OsmReq):
-    """Look up the visible businesses in OpenStreetMap and rank spots where they sit together."""
+@app.post("/api/runs/{run_id}/visuals/businesses")
+def api_vis_businesses(run_id: str, req: BusinessReq, model: str | None = None):
+    """Ask Claude where in the assumed area the businesses seen together are (text only, no images)."""
     j = _vis_job(run_id)
-    if not 25 <= req.radius_m <= 2000:
-        raise HTTPException(422, "radius_m must be 25-2000")
-    res = visuals.osm_search(req.area, req.names, radius_m=req.radius_m)
-    v = visuals.state(j["report"])
-    if res.get("status") == "ok":
-        v["osm"] = res
+    a = (visuals.state(j["report"]) or {}).get("analysis") or {}
+    res = visuals.business_search(req.area, req.names, analysis=a if a.get("status") == "ok" else None, model=model)
+    visuals.state(j["report"])["business"] = res
     out = _vis_save(j)
     out["result"] = res
     return out

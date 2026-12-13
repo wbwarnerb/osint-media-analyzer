@@ -768,7 +768,8 @@ function renderVisuals(rep) {
         ${(x.exif || {}).datetime ? `<span class="badge" title="EXIF capture time">${esc(x.exif.datetime)}</span>` : ""}
         <button class="xbtn vdel" title="Remove image">✕</button></figcaption></figure>`;
   }).join("");
-  const a = v.analysis, o = v.osm;
+  const a = v.analysis, o = v.osm, bz = v.business;
+  const bq = { area: (bz && bz.area) || (a && a.osm_search && a.osm_search.area) || "", names: (bz && bz.names) || (a && a.osm_search && a.osm_search.names) || [] };
   b.innerHTML = `
     <div class="vstep"><h3>1 · Images</h3>
       <div class="inline"><label class="btn">⬆ Add screengrabs<input type="file" id="visup" multiple hidden accept="image/*"></label>
@@ -786,13 +787,12 @@ function renderVisuals(rep) {
       <span class="small muted">Sends the selected images, their OCR text and EXIF to Claude.</span></div>
       <div id="vanalysis">${a ? visAnalysisHtml(a) : ""}</div>
     </div>
-    <div class="vstep"><h3>3 · Pin it down: businesses together in OpenStreetMap</h3>
-      <div class="inline"><input id="varea" size="28" placeholder="Area, e.g. Bronx, New York" value="${esc((o && o.area && o.area.query) || (a && a.osm_search && a.osm_search.area) || "")}">
-        <input id="vnames" size="44" placeholder="Names seen on signs, comma-separated" value="${esc(((o && o.names) || (a && a.osm_search && a.osm_search.names) || []).join(", "))}">
-        <input id="vradius" size="5" value="${esc((o && o.radius_m) || 250)}" title="Radius (m) within which the businesses must sit"> m
-        <button id="vgeo" class="btn">Search OpenStreetMap</button></div>
-      <div class="small muted">Queries Nominatim + Overpass (public OpenStreetMap services) with the area and names only.</div>
-      <div id="vosm">${o ? visOsmHtml(o) : ""}</div>
+    <div class="vstep"><h3>3 · Pin it down: where are these businesses together?</h3>
+      <div class="inline"><input id="varea" size="28" placeholder="Assumed city, e.g. Santa Monica, California" value="${esc(bq.area)}">
+        <input id="vnames" size="44" placeholder="Names seen on signs, comma-separated" value="${esc(bq.names.join(", "))}">
+        <button id="vbiz" class="btn">${bz ? "Ask Claude again" : "Ask Claude"}</button></div>
+      <div class="small muted">Runs by itself after the analysis above. Asks Claude “where in this city are these businesses, seen together?”: only the city, the names and the text read from signs are sent, never the images.</div>
+      <div id="vbizout">${bz ? visBizHtml(bz) : o ? visOsmHtml(o) : ""}</div>
     </div>`;
   wireVisuals(b, rep);
 }
@@ -819,6 +819,25 @@ function visAnalysisHtml(a) {
     <p class="small muted">${esc(a.backend || "")} · images ${esc((a.images || []).join(", "))} · ${esc(a.generated_at || "")}</p>`;
 }
 
+function visBizHtml(z) {
+  if (z.status !== "ok") return `<p class="err small">${esc(z.error || z.reason || z.raw || z.status)}</p>`;
+  const rows = (z.candidates || []).map((c, i) => `<tr><td>${i + 1}</td><td><b>${esc(c.description)}</b><div class="small">${pct(c.confidence)} · ${c.matched} of ${c.of} placed</div>
+      <div class="small muted">${esc(c.why)}</div></td>
+    <td class="small">${c.members.map((m) => `<b>${esc(m.name)}</b>${m.address ? ` <span class="muted">${esc(m.address)}</span>` : ""}${m.distance_m != null ? ` · ${m.distance_m} m` : ""}`).join("<br>")}</td>
+    <td class="small mono">${num(c.lat, 5)}, ${num(c.lon, 5)}</td>
+    <td class="small"><a href="${esc(c.links.street_view)}" target="_blank" rel="noopener noreferrer">Street View</a> ·
+      <a href="${esc(c.links.mapillary)}" target="_blank" rel="noopener noreferrer">Mapillary</a> ·
+      <a href="${esc(c.links.osm)}" target="_blank" rel="noopener noreferrer">OSM</a> ·
+      <a href="${esc(c.links.google_maps)}" target="_blank" rel="noopener noreferrer">Maps</a></td></tr>`).join("");
+  return `<p class="small">Asked where in <b>${esc(z.area)}</b> these are: ${esc((z.names || []).join(", "))}</p>
+    ${rows ? `<table><tr><th>#</th><th>Spot</th><th>Businesses</th><th>Lat, lon</th><th>Verify</th></tr>${rows}</table>`
+      : '<p class="muted small">Claude could not place these businesses together. Try a different city or fewer, more distinctive names.</p>'}
+    ${(z.not_found || []).length ? `<p class="small muted">Not placed: ${esc(z.not_found.join(", "))}</p>` : ""}
+    ${(z.caveats || []).length ? `<p class="small muted">Caveats: ${esc(z.caveats.join(" · "))}</p>` : ""}
+    <p class="small muted">${esc(z.note || "")} ${esc(z.backend || "")} · ${esc(z.generated_at || "")}</p>`;
+}
+
+// OpenStreetMap co-location results saved by older versions
 function visOsmHtml(o) {
   if (o.status !== "ok") return `<p class="err small">${esc(o.error || o.status)}</p>`;
   const hits = Object.entries(o.hits || {}).map(([k, n]) => `${esc(k)}: <b>${n}</b>`).join(" · ");
@@ -874,16 +893,15 @@ function wireVisuals(b, rep) {
       visApply(r);
     } catch (err) { e.target.disabled = false; $("#vanalysis", b).innerHTML = `<p class="err small">${esc(err.message)}</p>`; }
   });
-  $("#vgeo", b).addEventListener("click", async (e) => {
+  $("#vbiz", b).addEventListener("click", async (e) => {
     const names = $("#vnames", b).value.split(",").map((x) => x.trim()).filter(Boolean);
     e.target.disabled = true;
-    $("#vosm", b).innerHTML = '<p class="muted">Searching OpenStreetMap… (can take up to a minute when the public servers are busy)</p>';
+    $("#vbizout", b).innerHTML = '<p class="muted">Asking Claude where these businesses are… (about half a minute)</p>';
     try {
-      const r = await api(runUrl("/visuals/geo"), { method: "POST", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ area: $("#varea", b).value.trim(), names, radius_m: +$("#vradius", b).value || 250 }) });
-      if (r.result && r.result.status !== "ok") { e.target.disabled = false; $("#vosm", b).innerHTML = visOsmHtml(r.result); return; }
+      const r = await api(runUrl("/visuals/businesses"), { method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ area: $("#varea", b).value.trim(), names }) });
       visApply(r);
-    } catch (err) { e.target.disabled = false; $("#vosm", b).innerHTML = `<p class="err small">${esc(err.message)}</p>`; }
+    } catch (err) { e.target.disabled = false; $("#vbizout", b).innerHTML = `<p class="err small">${esc(err.message)}</p>`; }
   });
 }
 
@@ -1221,12 +1239,12 @@ function strengths(rep) {
 }
 // what the screengrabs / frames contributed, on the same 0-1 scale as the audio detectors
 function visualStrengths(rep) {
-  const v = rep.visuals || {}, a = v.analysis || {}, ok = a.status === "ok", o = v.osm || {};
+  const v = rep.visuals || {}, a = v.analysis || {}, ok = a.status === "ok", o = v.osm || {}, bz = v.business || {};
   const maxc = (xs) => Math.max(0, ...(xs || []).map((x) => +x.confidence || 0));
   return [
     ["Country", ok ? maxc(a.country) : 0], ["Region", ok ? maxc(a.region) : 0],
     ["Exact place", ok ? +((a.place_guess || {}).confidence) || 0 : 0],
-    ["Map match", o.status === "ok" ? maxc((o.candidates || []).slice(0, 1)) : 0],
+    ["Businesses", bz.status === "ok" ? maxc((bz.candidates || []).slice(0, 1)) : o.status === "ok" ? maxc((o.candidates || []).slice(0, 1)) : 0],
     ["Photo GPS", (v.images || []).some((x) => (x.exif || {}).gps) ? 0.9 : 0],
   ];
 }
@@ -1356,7 +1374,8 @@ function locationEvidence(rep, W) {
     const conf = +h.confidence || 0, src = String(h.region || "").replace(/\s*\(.*\)$/, "");
     (h.candidates || []).slice(0, 8).forEach((cand) => {
       const r = resolvePlace(cand, W); if (!r) return;
-      if (r.pin) pins.push({ ...r.pin, label: `${h.region}: ${cand}`, kind: "coord" });
+      // business and map-match spots are pinned from their own data below, with better labels
+      if (r.pin && !/^(Businesses located|Visual brand co-location)/.test(h.region || "")) pins.push({ ...r.pin, label: `${h.region}: ${cand}`, kind: "coord" });
       (r.iso || []).forEach((iso) => add(iso, conf * (r.broad ? 0.35 : 1), src));
     });
   });
@@ -1371,7 +1390,11 @@ function locationEvidence(rep, W) {
     }
   }
   (v.images || []).forEach((x) => { const g = (x.exif || {}).gps; if (g) pins.push({ lat: g.lat, lon: g.lon, label: `Photo GPS in ${x.file}`, kind: "gps" }); });
+  ((v.business || {}).status === "ok" ? v.business.candidates : []).filter((c) => c.confidence >= 0.3).slice(0, 2).forEach((c, i) => pins.push({ lat: c.lat, lon: c.lon, kind: "biz", precise: i === 0 && c.confidence >= 0.5,
+    label: `Businesses together: ${c.description} (${c.matched} of ${c.of}, ${pct(c.confidence)})` }));
   ((v.osm || {}).candidates || []).slice(0, 3).forEach((c) => pins.push({ lat: c.lat, lon: c.lon, label: `Map match: ${c.matched} of ${c.of} businesses`, kind: "osm" }));
+  const rank = { place: 0, gps: 1, biz: 2, coord: 3, osm: 4 };
+  pins.sort((a, b) => (rank[a.kind] ?? 9) - (rank[b.kind] ?? 9));  // the list under the map shows the first three
   return { C, pins };
 }
 // the built-in outlines stop at country level: street-level detail opens in a full map (a link the user clicks, nothing loads)
@@ -1402,7 +1425,7 @@ async function renderMap(rep) {
   let bx = null;
   const grow = (x0, y0, x1, y1) => { bx = bx ? [Math.min(bx[0], x0), Math.min(bx[1], y0), Math.max(bx[2], x1), Math.max(bx[3], y1)] : [x0, y0, x1, y1]; };
   // a pin for the place itself (or photo GPS) beats country outlines: zoom straight to it
-  const focus = pins.filter((p) => p.kind === "gps" || p.kind === "place");
+  const focus = pins.filter((p) => p.kind === "gps" || p.kind === "place" || (p.kind === "biz" && p.precise));
   let minW = 48;
   if (focus.length) {
     focus.forEach((p) => { const [x, y] = px(+p.lon, +p.lat); grow(x, y, x, y); });

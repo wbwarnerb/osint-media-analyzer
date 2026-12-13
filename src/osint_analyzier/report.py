@@ -283,6 +283,26 @@ def _visuals(report, out_dir) -> str:
             out.append("<h3>Verification steps</h3><ol>" + "".join(f"<li>{e(s)}</li>" for s in a["verification_steps"]) + "</ol>")
         if a.get("caveats"):
             out.append(note("<b>Caveats:</b> " + e(" · ".join(a["caveats"])), "warn"))
+    z = v.get("business") or {}
+    if z.get("status") == "ok":
+        rows = []
+        for i, c in enumerate(z.get("candidates") or []):
+            L = c.get("links") or {}
+            rows.append([str(i + 1), f"<b>{e(c['description'])}</b><div class='sub'>{c['matched']} of {c['of']} placed</div>"
+                         f"<div class='sub'>{e(c.get('why'))}</div>",
+                         meter(c.get("confidence")),
+                         "<br>".join(f"<b>{e(m['name'])}</b>" + (f" <span class='sub'>{e(m['address'])}</span>" if m.get("address") else "")
+                                     for m in c["members"]),
+                         f"<span class='mono'>{c['lat']:.5f}, {c['lon']:.5f}</span>",
+                         " · ".join(f'<a href="{e(L[k])}">{lbl}</a>' for k, lbl in
+                                    (("street_view", "Street View"), ("mapillary", "Mapillary"), ("osm", "OSM"), ("google_maps", "Maps")) if L.get(k))])
+        out.append(f"<h3>Where the businesses are (Claude)</h3><p class='sub'>Asked where in <b>{e(z.get('area'))}</b> "
+                   f"these sit together: {e(', '.join(z.get('names') or []))}.</p>"
+                   + (table(["#", "Spot", "Confidence", "Businesses", "Lat, lon", "Verify"], rows) or "<p>Claude could not place them together.</p>")
+                   + (note("Not placed: " + e(", ".join(z["not_found"]))) if z.get("not_found") else "")
+                   + note(e(z.get("note"))))
+    elif z.get("status"):
+        out.append("<h3>Where the businesses are (Claude)</h3>" + note(e(z.get("error") or z.get("reason") or z.get("status")), "warn"))
     o = v.get("osm") or {}
     if o.get("status") == "ok":
         rows = []

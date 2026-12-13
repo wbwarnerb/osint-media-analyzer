@@ -263,7 +263,7 @@ textarea{background:var(--input);border:1px solid var(--line);color:var(--fg);bo
 #worldmap path:hover,#worldmap path.hover{stroke:var(--fg);stroke-width:1.2}
 #worldmap .pin circle{fill:var(--vis);vector-effect:non-scaling-stroke;stroke:#14122B;stroke-width:1}
 #worldmap .pin .pulse{fill:var(--vis);fill-opacity:.35;stroke:none;transform-origin:0 0;animation:pinpulse 2.4s var(--d) ease-out infinite}
-#worldmap .pin.gps circle{fill:var(--ok)}#worldmap .pin.osm circle{fill:var(--acc2)}
+#worldmap .pin.gps circle{fill:var(--ok)}#worldmap .pin.osm circle,#worldmap .pin.biz circle{fill:var(--acc2)}
 @keyframes pinpulse{0%{transform:scale(.4);opacity:1}100%{transform:scale(2.6);opacity:0}}
 .mapempty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;margin:0}
 .maplist{display:grid;gap:.35rem;margin-top:.7rem}
@@ -272,7 +272,7 @@ textarea{background:var(--input);border:1px solid var(--line);color:var(--fg);bo
 .mrow .mbar{height:6px;border-radius:4px;background:var(--raised);overflow:hidden}.mrow .mbar i{display:block;height:100%;background:var(--acc);border-radius:4px}
 .mrow .v{text-align:right;font-variant-numeric:tabular-nums}
 .mpins{margin-top:.3rem;line-height:1.6}.pinkey{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--vis);margin-right:.4rem}
-.pinkey.gps{background:var(--ok)}.pinkey.osm{background:var(--acc2)}
+.pinkey.gps{background:var(--ok)}.pinkey.osm,.pinkey.biz{background:var(--acc2)}
 
 .transport{display:inline-flex;align-items:center;gap:.5rem;margin-right:.4rem}
 .playbtn.sm{width:34px;height:34px;font-size:12px}

@@ -56,62 +56,6 @@ def test_extract_frames(video, tmp_path):
     assert all(p.exists() for _, p in got)
 
 
-def test_name_pattern_matches_osm_spellings():
-    import re
-
-    p = visuals.name_pattern("PC Richard")
-    assert re.search(p, "P.C. Richard & Son", re.I)
-    assert visuals.name_pattern("7") is None
-    assert re.search(visuals.name_pattern("Capital One"), "Capital One Café", re.I)
-
-
-def test_colocate_ranks_tightest_cluster():
-    found = {
-        "Capital One": [{"lat": 40.8610, "lon": -73.8900, "osm": "node/1", "label": "Capital One"},
-                        {"lat": 40.7000, "lon": -73.9500, "osm": "node/2", "label": "Capital One"}],
-        "Marshalls": [{"lat": 40.8612, "lon": -73.8905, "osm": "node/3", "label": "Marshalls"}],
-        "PC Richard": [{"lat": 40.8608, "lon": -73.8898, "osm": "way/4", "label": "P.C. Richard & Son"},
-                       {"lat": 40.7003, "lon": -73.9502, "osm": "node/5", "label": "P.C. Richard & Son"}],
-    }
-    c = visuals.colocate(found, radius_m=250)
-    assert c[0]["matched"] == 3 and c[0]["of"] == 3 and abs(c[0]["lat"] - 40.861) < 0.001
-    assert c[1]["matched"] == 2 and abs(c[1]["lat"] - 40.70) < 0.001
-    assert "map_action=pano" in c[0]["links"]["street_view"]
-    assert c[0]["confidence"] > c[1]["confidence"]
-
-
-def test_osm_search_with_mock_services():
-    seen = {}
-
-    def handler(req):
-        if "nominatim" in req.url.host:
-            assert req.headers["user-agent"].startswith("osint-analyzier/")
-            return httpx.Response(200, json=[{"display_name": "The Bronx, NY", "lat": "40.84", "lon": "-73.87",
-                                              "boundingbox": ["40.78", "40.92", "-73.94", "-73.75"]}])
-        seen["q"] = req.content.decode()
-        return httpx.Response(200, json={"elements": [
-            {"type": "node", "id": 1, "lat": 40.861, "lon": -73.890, "tags": {"name": "Capital One"}},
-            {"type": "way", "id": 2, "center": {"lat": 40.8612, "lon": -73.8902}, "tags": {"brand": "Marshalls", "addr:street": "E Fordham Rd"}},
-            {"type": "node", "id": 3, "lat": 40.80, "lon": -73.80, "tags": {"name": "Unrelated"}},
-        ]})
-
-    client = httpx.Client(transport=httpx.MockTransport(handler), headers={"User-Agent": visuals.UA})
-    r = visuals.osm_search("Bronx, New York", ["Capital One", "Marshalls"], client=client)
-    assert r["status"] == "ok" and r["hits"] == {"Capital One": 1, "Marshalls": 1}
-    assert r["candidates"][0]["matched"] == 2 and r["area"]["query"] == "Bronx, New York"
-    assert "(40.78,-73.94,40.92,-73.75)" in json.dumps(seen["q"]) or "40.78" in seen["q"]
-    assert visuals.osm_search("x", ["only one"])["status"] == "error"
-
-
-def test_osm_search_refuses_huge_area():
-    def handler(req):
-        return httpx.Response(200, json=[{"display_name": "United States", "lat": "39", "lon": "-98",
-                                          "boundingbox": ["24", "49", "-125", "-66"]}])
-
-    r = visuals.osm_search("USA", ["A", "Bbb", "Ccc"], client=httpx.Client(transport=httpx.MockTransport(handler)))
-    assert r["status"] == "error" and "too large" in r["error"]
-
-
 def test_summary_uses_visuals():
     rep = {"detectors": {}, "visuals": {
         "images": [{"file": "img_001.jpg", "exif": {"gps": {"lat": 1.5, "lon": 2.5}}}],
@@ -207,15 +151,23 @@ def test_images_only_run_and_vision_flow(client, tmp_path, monkeypatch):
     assert [p.name for p in kw["images"]] == ["img_002.jpg"]
     assert "SPEED LIMIT 25" in payload and "summer" in payload and "Do NOT try to identify any person" in payload
 
-    monkeypatch.setattr(visuals, "osm_search", lambda area, names, radius_m=250: {
-        "status": "ok", "area": {"name": area, "query": area}, "names": names, "radius_m": radius_m, "hits": {},
-        "candidates": [{"lat": 40.86, "lon": -73.89, "matched": 2, "of": 2, "confidence": 0.32, "spread_m": 40,
-                        "members": [{"name": "A", "label": "A", "distance_m": 0}], "links": visuals.links(40.86, -73.89)}]})
-    g = c.post(f"/api/runs/{rid}/visuals/geo", json={"area": "Bronx", "names": ["A", "B"]}).json()
-    assert g["visuals"]["osm"]["candidates"][0]["matched"] == 2
-    assert c.post(f"/api/runs/{rid}/visuals/geo", json={"area": "Bronx", "names": ["A", "B"], "radius_m": 5}).status_code == 422
+    # the analysis also asked where the sign names are (second, text-only Claude call), straight into the report
+    assert len(calls) == 2 and "images" not in calls[1][1] and "Where in Bronx" in calls[1][0]
+    assert r["visuals"]["business"]["status"] == "ok"
+
+    def fake_biz(payload, **kw):
+        return {"status": "ok", "backend": "fake", "candidates": [{"description": "Fordham Rd & Webster Ave, Bronx", "lat": 40.86,
+                "lon": -73.89, "confidence": 0.7, "members": [{"name": "A", "address": "1 Fordham Rd", "lat": 40.8601, "lon": -73.8901},
+                                                             {"name": "B", "lat": 40.8603, "lon": -73.8898}], "why": "same block"}],
+                "not_found": [], "caveats": []}
+
+    monkeypatch.setattr(synthesis, "_ask_claude", fake_biz)
+    g = c.post(f"/api/runs/{rid}/visuals/businesses", json={"area": "Bronx", "names": ["A", "B"]}).json()
+    top = g["visuals"]["business"]["candidates"][0]
+    assert top["matched"] == 2 and top["of"] == 2 and top["links"]["street_view"]
+    assert any(h["region"] == "Businesses located by Claude" for h in g["summary"]["hypotheses"])
     saved = json.loads((webapp.RUNS / rid / "report.json").read_text())
-    assert saved["visuals"]["osm"]["status"] == "ok"
+    assert saved["visuals"]["business"]["status"] == "ok"
     # no video in an images-only run
     assert c.post(f"/api/runs/{rid}/visuals/frames", json={"times": [1]}).status_code == 409
     assert c.delete(f"/api/runs/{rid}/visuals/img_001").json()["visuals"]["images"][0]["id"] == "img_002"
@@ -249,9 +201,10 @@ def test_report_embeds_images_and_analysis(client, tmp_path, monkeypatch):
                                   "country": [{"name": "United States", "confidence": 0.9, "why": "MUTCD sign"}],
                                   "observations": {"text": ["APPLIANCES"], "businesses": [{"name": "P.C. Richard & Son"}]},
                                   "verification_steps": ["Check Street View"]}
-    rep["visuals"]["osm"] = {"status": "ok", "area": {"name": "Bronx"}, "names": ["A", "B"], "radius_m": 250, "hits": {"A": 1},
-                             "candidates": [{"lat": 40.86, "lon": -73.89, "matched": 2, "of": 2, "spread_m": 6,
-                                             "members": [{"name": "A", "distance_m": 0}], "links": visuals.links(40.86, -73.89)}]}
+    rep["visuals"]["business"] = {"status": "ok", "area": "Bronx", "names": ["A", "B"], "not_found": [],
+                                  "candidates": [{"description": "Fordham Rd", "lat": 40.86, "lon": -73.89, "matched": 2, "of": 2,
+                                                  "confidence": 0.6, "members": [{"name": "A", "address": "1 Fordham Rd"}],
+                                                  "links": visuals.links(40.86, -73.89)}]}
     (webapp.RUNS / rid / "report.json").write_text(json.dumps(rep))
     webapp.JOBS.pop(rid, None)
 
@@ -327,3 +280,22 @@ def test_locate_place_geocodes_and_keeps_claude_coords():
     b = {"place_guess": {"description": "Shibuya Crossing", "lat": 35.66, "lon": 139.70}}
     pg = visuals.locate_place(b, client=httpx.Client(transport=httpx.MockTransport(lambda r: 1 / 0)))
     assert pg["coords"]["source"] == "Claude vision"  # no lookup when Claude already gave coordinates
+
+
+
+def test_business_search_cleans_claude_answer():
+    def ask(payload, **kw):
+        assert "Where in Santa Monica, California" in payload and "Zumiez, Zara" in payload and "images" not in kw
+        return {"status": "ok", "backend": "fake", "candidates": [
+            {"description": "1300 block, Third Street Promenade", "confidence": 1.7,
+             "members": [{"name": "Zumiez", "lat": 34.0163, "lon": -118.4969}, {"name": "Zara", "lat": 34.0167, "lon": -118.4965}]},
+            {"description": "made up", "lat": 0, "lon": 0, "members": []},           # no usable coordinates: dropped
+            {"description": "Bad", "lat": "north", "lon": 5}],
+            "not_found": ["Cleopatra Ink"]}
+
+    r = visuals.business_search("Santa Monica, California", ["Zumiez", " Zara ", ""], analysis={}, ask=ask)
+    assert r["status"] == "ok" and len(r["candidates"]) == 1
+    c = r["candidates"][0]
+    assert c["confidence"] == 1.0 and (c["lat"], c["lon"]) == (34.0165, -118.4967)   # centre of the members
+    assert c["matched"] == 2 and c["of"] == 2 and r["not_found"] == ["Cleopatra Ink"]
+    assert visuals.business_search("", ["A"], ask=ask)["status"] == "error"

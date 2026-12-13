@@ -6,11 +6,12 @@ Workflow (each step is optional and feeds the next):
    from the original first. Screengrabs normally carry no EXIF.
 2. OCR (tesseract, offline, if installed): raw text from signs and shopfronts.
 3. Claude vision: structured clues (text, businesses, road-sign conventions, plates, architecture,
-   infrastructure, vegetation, driving side) → country / region / place guesses, plus a geocodable
-   search area and the business names worth looking up in OpenStreetMap.
-4. OSM brand co-location: geocode the area (Nominatim), fetch every match for those names in it
-   (Overpass), and rank spots where several of them sit within a few hundred metres of each other.
-   Each candidate comes with Street View / Mapillary / OSM links for manual verification.
+   infrastructure, vegetation, driving side) → country / region / place guesses, plus the assumed city
+   and the business names seen on signs.
+4. Business location (Claude, text only): "where in <city> are these businesses, which were seen
+   together?" → candidate spots with coordinates, each with Street View / Mapillary / OSM links for
+   manual verification. The place guess itself is pinned via OpenStreetMap Nominatim when Claude gives
+   no coordinates.
 People in images are never identified; they are only described as general context.
 """
 from __future__ import annotations
@@ -36,11 +37,6 @@ MAX_FRAMES = 40
 MAX_VISION_IMAGES = 6
 UA = f"osint-analyzier/{__version__} (local OSINT research tool)"
 NOMINATIM = "https://nominatim.openstreetmap.org/search"
-OVERPASS = "https://overpass-api.de/api/interpreter"
-# Public mirrors, tried in order when the main instance is overloaded (429/5xx) or unreachable.
-OVERPASS_MIRRORS = [OVERPASS, "https://overpass.kumi.systems/api/interpreter",
-                    "https://overpass.private.coffee/api/interpreter"]
-MAX_AREA_DEG = 1.5            # refuse Overpass searches over areas wider/taller than this
 
 
 # ----------------------------------------------------------------------------- intake
@@ -238,9 +234,9 @@ area codes, street names).
 For "place_guess", give "lat"/"lon" (decimal degrees) only when you can name the place well enough to know roughly
 where it is, such as a landmark, street or town; otherwise leave them null. Never guess coordinates for a whole country.
 
-For "osm_search": give one geocodable area to search in OpenStreetMap (as small as the evidence safely allows,
-e.g. a borough or city, never a whole country) and up to 6 business/landmark names visible in the images that
-are likely tagged in OpenStreetMap, spelled as on the sign. Leave "names" empty if no such names are visible.
+For "osm_search": give the city or district you assume the images are in (as small as the evidence safely allows,
+e.g. a borough or city, never a whole country) and up to 8 business/landmark names visible in the images, spelled
+as on the sign. They are used to look up where those businesses sit together. Leave "names" empty if none are visible.
 
 Respond with ONLY a JSON object:
 {{"observations": {{"text": ["..."], "businesses": [{{"name": "...", "chain": true, "where_it_operates": "..."}}],
@@ -283,21 +279,13 @@ def vision_analysis(run_dir, report: dict, ids: list[str] | None = None, note: s
     return res
 
 
-# ----------------------------------------------------------------------------- OSM co-location
+# ----------------------------------------------------------------------------- locating places
 
 def haversine_m(lat1, lon1, lat2, lon2) -> float:
     r = 6371000.0
     p1, p2 = math.radians(lat1), math.radians(lat2)
     a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
     return 2 * r * math.asin(math.sqrt(a))
-
-
-def name_pattern(name: str) -> str | None:
-    """Regex matching a sign's name in OSM whatever the punctuation/spacing ("PC Richard" ~ "P.C. Richard & Son")."""
-    chars = re.sub(r"[^A-Za-z0-9]", "", name or "")[:24]
-    if len(chars) < 3:
-        return None
-    return "[^A-Za-z0-9]*".join(chars)
 
 
 def geocode_area(area: str, client: httpx.Client) -> dict:
@@ -381,47 +369,6 @@ def locate_place(analysis: dict, client: httpx.Client | None = None, pause_s: fl
     return pg
 
 
-def overpass_names(names: list[str], bbox: list[float], client: httpx.Client) -> dict[str, list[dict]]:
-    pats = {n: name_pattern(n) for n in names}
-    pats = {n: p for n, p in pats.items() if p}
-    if not pats:
-        return {}
-    s, w, n_, e = bbox
-    box = f"({s},{w},{n_},{e})"
-    body = "".join(f'nwr["{k}"~"{p}",i]{box};' for p in pats.values() for k in ("name", "brand"))
-    q = f"[out:json][timeout:90];({body});out center tags;"
-    r = _overpass(client, q)
-    found: dict[str, list[dict]] = {n: [] for n in pats}
-    for el in r.json().get("elements", []):
-        lat = el.get("lat") or (el.get("center") or {}).get("lat")
-        lon = el.get("lon") or (el.get("center") or {}).get("lon")
-        if lat is None or lon is None:
-            continue
-        tags = el.get("tags") or {}
-        label = " / ".join(dict.fromkeys(x for x in (tags.get("name"), tags.get("brand")) if x))
-        for n, p in pats.items():
-            if any(re.search(p, tags.get(k) or "", re.I) for k in ("name", "brand")):
-                found[n].append({"lat": lat, "lon": lon, "osm": f"{el['type']}/{el['id']}", "label": label,
-                                 "street": tags.get("addr:street"), "housenumber": tags.get("addr:housenumber")})
-    return found
-
-
-def _overpass(client: httpx.Client, query: str) -> httpx.Response:
-    last: Exception | None = None
-    for url in OVERPASS_MIRRORS:
-        try:
-            r = client.post(url, data={"data": query})
-        except httpx.TransportError as e:
-            last = e
-            continue
-        if r.status_code in (429, 502, 503, 504):
-            last = httpx.HTTPStatusError(f"{r.status_code} from {url}", request=r.request, response=r)
-            continue
-        r.raise_for_status()
-        return r
-    raise last or httpx.HTTPError("no Overpass server answered")
-
-
 def links(lat: float, lon: float) -> dict:
     return {"google_maps": f"https://www.google.com/maps/search/?api=1&query={lat:.6f},{lon:.6f}",
             "street_view": f"https://www.google.com/maps/@?api=1&map_action=pano&viewpoint={lat:.6f},{lon:.6f}",
@@ -429,70 +376,90 @@ def links(lat: float, lon: float) -> dict:
             "osm": f"https://www.openstreetmap.org/?mlat={lat:.6f}&mlon={lon:.6f}#map=18/{lat:.6f}/{lon:.6f}"}
 
 
-def colocate(found: dict[str, list[dict]], radius_m: float = 250.0, top: int = 10) -> list[dict]:
-    """Rank spots where several of the searched names are within radius_m of each other."""
-    names = [n for n, v in found.items() if v]
-    cands = []
-    for an in names:
-        for a in found[an]:
-            members = {an: (a, 0.0)}
-            for other in names:
-                if other == an:
-                    continue
-                best = min(((b, haversine_m(a["lat"], a["lon"], b["lat"], b["lon"])) for b in found[other]),
-                           key=lambda x: x[1])
-                if best[1] <= radius_m:
-                    members[other] = best
-            if len(members) < 2:
-                continue
-            lat = sum(m[0]["lat"] for m in members.values()) / len(members)
-            lon = sum(m[0]["lon"] for m in members.values()) / len(members)
-            spread = max(m[1] for m in members.values())
-            cands.append({"lat": round(lat, 6), "lon": round(lon, 6), "matched": len(members),
-                          "of": len(found), "spread_m": round(spread),
-                          "members": [{"name": k, "label": m[0]["label"], "osm": m[0]["osm"],
-                                       "street": m[0].get("street"), "distance_m": round(m[1])}
-                                      for k, m in sorted(members.items())]})
-    cands.sort(key=lambda c: (-c["matched"], c["spread_m"]))
-    out = []
-    for c in cands:  # drop near-duplicates of a better candidate
-        if all(haversine_m(c["lat"], c["lon"], o["lat"], o["lon"]) > 150 for o in out):
-            c["links"] = links(c["lat"], c["lon"])
-            c["confidence"] = round(min(0.85, 0.2 + 0.2 * (c["matched"] - 1)) * (1 if c["matched"] >= 3 else 0.8), 3)
-            out.append(c)
-        if len(out) >= top:
-            break
-    return out
+BUSINESS_PROMPT = """You are helping an OSINT analyst geolocate photos or video frames. These businesses and landmarks
+were all visible in the same images, so they are probably within a few hundred metres of each other.
+
+Assumed area: {area}
+Names seen on signs: {names}
+{context}
+Where in {area} are these businesses located? Use what you know of their branches and addresses to find the spot
+(street, block or intersection) where they sit together. When a name has several branches in the area, prefer the
+branch near the others. Give coordinates only for places you know; never invent an address or coordinates, and
+leave a name out of "members" (list it in "not_found") when you cannot place it. Be calibrated: one well-known
+chain alone is weak evidence; several names together on one block is strong.
+
+Respond with ONLY a JSON object, at most 3 candidates, best first:
+{{"candidates": [{{"description": "street / block / intersection, city", "lat": 0.0, "lon": 0.0, "confidence": 0.0,
+   "members": [{{"name": "as given", "address": "...", "lat": 0.0, "lon": 0.0}}], "why": "..."}}],
+ "not_found": ["..."], "caveats": ["..."]}}
+"""
 
 
-def osm_search(area: str, names: list[str], radius_m: float = 250.0, client: httpx.Client | None = None) -> dict:
-    names = [n.strip() for n in names if n and n.strip()][:8]
-    if not area.strip() or len(names) < 2:
-        return {"status": "error", "error": "Give an area and at least two business/landmark names"}
-    own = client is None
-    client = client or httpx.Client(timeout=120, headers={"User-Agent": UA})
+def _coord(lat, lon):
     try:
-        geo = geocode_area(area, client)
-        geo["query"] = area
-        s, w, n, e = geo["bbox"]
-        if n - s > MAX_AREA_DEG or e - w > MAX_AREA_DEG:
-            return {"status": "error", "area": geo,
-                    "error": f"'{geo['name']}' is too large to search ({n - s:.1f}° × {e - w:.1f}°). "
-                             "Narrow it to a city or district."}
-        found = overpass_names(names, geo["bbox"], client)
-    except httpx.HTTPError as ex:
-        return {"status": "error", "error": f"OpenStreetMap request failed: {ex}"}
-    except ValueError as ex:
-        return {"status": "error", "error": str(ex)}
-    finally:
-        if own:
-            client.close()
-    cands = colocate(found, radius_m=radius_m)
-    return {"status": "ok", "area": geo, "names": names, "radius_m": radius_m,
-            "hits": {k: len(v) for k, v in found.items()}, "candidates": cands,
-            "note": "OSM coverage of shop names varies; a missing match is weak evidence. Verify each candidate "
-                    "against Street View / Mapillary imagery.",
+        la, lo = float(lat), float(lon)
+    except (TypeError, ValueError):
+        return None
+    return (round(la, 6), round(lo, 6)) if abs(la) <= 90 and abs(lo) <= 180 and (la, lo) != (0.0, 0.0) else None
+
+
+def business_search(area: str, names: list[str], analysis: dict | None = None, model: str | None = None,
+                    ask=None) -> dict:
+    """Ask Claude (text only, no images) where in `area` the businesses seen together are, with coordinates."""
+    names = [n.strip() for n in names or [] if n and n.strip()][:8]
+    area = (area or "").strip()
+    if not area or not names:
+        return {"status": "error", "error": "Give the assumed city or area and at least one business name"}
+    ask = ask or synthesis._ask_claude
+    if ask is synthesis._ask_claude and not synthesis.claude_backend():
+        return {"status": "skipped", "reason": "No Claude backend: install the `claude` CLI or set ANTHROPIC_API_KEY."}
+    a = analysis or {}
+    ctx = []
+    if (a.get("place_guess") or {}).get("description"):
+        ctx.append(f"The vision analysis guessed: {a['place_guess']['description']}")
+    text = ((a.get("observations") or {}).get("text") or [])[:20]
+    if text:
+        ctx.append("Other text read in the images: " + "; ".join(map(str, text)))
+    try:
+        res = ask(BUSINESS_PROMPT.format(area=area, names=", ".join(names),
+                                         context=("\n".join(ctx) + "\n") if ctx else ""), model=model, max_tokens=2500)
+    except Exception as ex:  # noqa: BLE001 - surfaced to the analyst
+        return {"status": "error", "error": f"Claude request failed: {ex}", "area": area, "names": names}
+    if res.get("status") != "ok":
+        return {**res, "area": area, "names": names}
+    cands = []
+    for c in (res.get("candidates") or [])[:3]:
+        if not isinstance(c, dict):
+            continue
+        ll = _coord(c.get("lat"), c.get("lon"))
+        members = []
+        for m in c.get("members") or []:
+            if isinstance(m, dict) and m.get("name"):
+                mll = _coord(m.get("lat"), m.get("lon"))
+                members.append({"name": str(m["name"]), "address": str(m.get("address") or ""),
+                                **({"lat": mll[0], "lon": mll[1]} if mll else {})})
+        if not ll and members and all("lat" in m for m in members):  # centre of the members
+            ll = (round(sum(m["lat"] for m in members) / len(members), 6), round(sum(m["lon"] for m in members) / len(members), 6))
+        if not ll:
+            continue
+        for m in members:
+            if "lat" in m:
+                m["distance_m"] = round(haversine_m(ll[0], ll[1], m["lat"], m["lon"]))
+        conf = max(0.0, min(1.0, float(c.get("confidence") or 0)))
+        cands.append({"description": str(c.get("description") or ""), "lat": ll[0], "lon": ll[1], "confidence": round(conf, 3),
+                      "matched": len(members), "of": len(names), "members": members, "why": str(c.get("why") or ""),
+                      "links": links(*ll)})
+    return {"status": "ok", "backend": res.get("backend"), "area": area, "names": names, "candidates": cands,
+            "not_found": [str(x) for x in res.get("not_found") or []], "caveats": [str(x) for x in res.get("caveats") or []],
+            "note": "From Claude's knowledge of where these businesses are, not a live map search. Verify each spot in "
+                    "Street View or Mapillary before relying on it.",
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+
+
+def business_request(analysis: dict) -> tuple[str, list[str]]:
+    """The assumed area and the sign names the vision analysis suggested looking up."""
+    o = (analysis or {}).get("osm_search") or {}
+    return (o.get("area") or "").strip(), [n for n in o.get("names") or [] if isinstance(n, str) and n.strip()]
 
 
 def summary_hypotheses(report: dict) -> tuple[list[dict], list[dict]]:
@@ -526,7 +493,18 @@ def summary_hypotheses(report: dict) -> tuple[list[dict], list[dict]]:
         if pg.get("description"):
             ev.append({"detector": "visuals", "weight": pg.get("confidence") or 0.3,
                        "finding": f"Place guess: {pg['description']}", "detail": pg.get("why")})
-    o = v.get("osm") or {}
+    b = v.get("business") or {}
+    if b.get("status") == "ok" and b.get("candidates"):
+        c = b["candidates"][0]
+        hy.append({"region": "Businesses located by Claude", "basis": "images + Claude",
+                   "candidates": [f"{x['lat']}, {x['lon']} ({x['description']})" for x in b["candidates"][:3]],
+                   "place": c["description"] or None, "confidence": c["confidence"]})
+        if not hy[-1]["place"]:
+            hy[-1].pop("place")
+        ev.append({"detector": "visuals", "weight": c["confidence"],
+                   "finding": f"{c['matched']} of {c['of']} businesses seen placed together at {c['description']} ({c['lat']}, {c['lon']})",
+                   "detail": ", ".join(f"{m['name']}" + (f" ({m['address']})" if m.get("address") else "") for m in c["members"])})
+    o = v.get("osm") or {}  # OpenStreetMap co-location results saved by older versions
     if o.get("status") == "ok" and o.get("candidates"):
         c = o["candidates"][0]
         hy.append({"region": "Visual brand co-location (OpenStreetMap)", "basis": "images + OSM",
