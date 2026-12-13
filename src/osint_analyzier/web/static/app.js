@@ -1037,14 +1037,81 @@ function drawLock() {
 
 // live scope (Web Audio analyser on the player) and detector lanes
 let ACTX = null, ANALYSER = null, SCOPEBUF = null, SCOPERAF = null;
+let SRCNODE = null;
 function ensureAnalyser() {
   if (ANALYSER || !window.AudioContext) return;
   try {
-    ACTX = new AudioContext(); const src = ACTX.createMediaElementSource(player);
+    ACTX = new AudioContext(); SRCNODE = ACTX.createMediaElementSource(player);
     ANALYSER = ACTX.createAnalyser(); ANALYSER.fftSize = 2048; SCOPEBUF = new Uint8Array(ANALYSER.fftSize);
-    src.connect(ANALYSER); ANALYSER.connect(ACTX.destination);
-  } catch (e) { ANALYSER = null; }
+    ANALYSER.connect(ACTX.destination);
+  } catch (e) { console.warn("Live audio unavailable:", e); ANALYSER = null; return; }
+  buildMix();
 }
+
+// Mute / solo per lane. A recording is one mixed signal, so each lane is isolated by the frequency
+// band its detector listens to (the ENF lane by the hum's harmonics). Sounds sharing a band come through together.
+const BANDS = { bird: [1500, 10000], speech: [300, 3400], air: [20, 500], tone: [350, 2100] };
+const MIX = { mute: new Set(), solo: new Set() };
+function humFreqs() {
+  const f0 = +(((REPORT && REPORT.detectors && REPORT.detectors.enf) || {}).nominal_frequency);
+  const bases = f0 === 50 || f0 === 60 ? [f0] : [50, 60];  // an inconclusive hum gets both families
+  return bases.flatMap((b) => [...Array(8)].map((_, k) => b * (k + 1)));
+}
+function biquad(type, f, q) { const n = ACTX.createBiquadFilter(); n.type = type; n.frequency.value = f; if (q) n.Q.value = q; return n; }
+function muteStage(k) {
+  if (k === "enf") {
+    const fs = humFreqs().map((f) => biquad("notch", f, 30));
+    fs.reduce((a, b) => (a.connect(b), b));
+    return [fs[0], fs[fs.length - 1]];
+  }
+  const [lo, hi] = BANDS[k], inp = ACTX.createGain(), out = ACTX.createGain();
+  const below = biquad("lowpass", lo, 0.7), above = biquad("highpass", hi, 0.7);
+  inp.connect(below); inp.connect(above); below.connect(out); above.connect(out);
+  return [inp, out];
+}
+function soloStage(k) {
+  const inp = ACTX.createGain(), out = ACTX.createGain();
+  if (k === "enf") {
+    out.gain.value = 6;  // the hum is quiet once everything else is filtered away
+    humFreqs().forEach((f) => { const bp = biquad("bandpass", f, 25); inp.connect(bp); bp.connect(out); });
+  } else {
+    const [lo, hi] = BANDS[k], hp = biquad("highpass", lo, 0.7), lp = biquad("lowpass", hi, 0.7);
+    inp.connect(hp); hp.connect(lp); lp.connect(out);
+  }
+  return [inp, out];
+}
+function buildMix() {
+  if (!ACTX || !SRCNODE) return;
+  SRCNODE.disconnect();
+  try { wireMix(); } catch (e) { console.warn("Mute/solo filter failed, playing unfiltered:", e); SRCNODE.disconnect(); SRCNODE.connect(ANALYSER); }
+}
+function wireMix() {
+  let node = SRCNODE;
+  MIX.mute.forEach((k) => { const [i, o] = muteStage(k); node.connect(i); node = o; });
+  if (MIX.solo.size) {
+    const sum = ACTX.createGain();
+    MIX.solo.forEach((k) => { const [i, o] = soloStage(k); node.connect(i); o.connect(sum); });
+    node = sum;
+  }
+  node.connect(ANALYSER);
+}
+function toggleMix(kind, k) {
+  MIX[kind].has(k) ? MIX[kind].delete(k) : MIX[kind].add(k);
+  if (kind === "solo") MIX.mute.delete(k); else MIX.solo.delete(k);
+  buildMix(); paintMix();
+}
+function paintMix() {
+  $$("#lanes .lane").forEach((l) => {
+    const k = l.dataset.k, m = MIX.mute.has(k), s = MIX.solo.has(k);
+    $(".m", l).setAttribute("aria-pressed", m); $(".s", l).setAttribute("aria-pressed", s);
+    l.classList.toggle("muted", m || (MIX.solo.size > 0 && !s));
+  });
+  const on = [...MIX.solo].map((k) => LANE_NAMES[k]), off = [...MIX.mute].map((k) => LANE_NAMES[k]);
+  $("#mixnote").textContent = on.length || off.length
+    ? `${on.length ? "Solo: " + on.join(", ") + ". " : ""}${off.length ? "Muted: " + off.join(", ") + ". " : ""}Filtered by frequency band, so sounds in the same band come through together.`
+    : "M mutes a lane and S plays only that lane, by filtering the audio to the frequency band its detector listens to.";
+}
+const LANE_NAMES = { enf: "ENF hum", bird: "BirdNET", speech: "Speech", air: "Aircraft", tone: "Tones" };
 function drawScope() {
   const cv = $("#scope"); fitCanvas(cv); const ctx = cv.getContext("2d"), W = cv.width, H = cv.height;
   ctx.clearRect(0, 0, W, H);
@@ -1064,6 +1131,16 @@ function scopeLoop() { drawScope(); updateLaneHead(); SCOPERAF = player.paused ?
 player.addEventListener("play", () => { ensureAnalyser(); if (ACTX && ACTX.state === "suspended") ACTX.resume(); $("#liveplay").textContent = "❚❚"; $("#liveplay").setAttribute("aria-label", "Pause"); if (!SCOPERAF) scopeLoop(); });
 player.addEventListener("pause", () => { $("#liveplay").textContent = "▶"; $("#liveplay").setAttribute("aria-label", "Play"); drawScope(); updateLaneHead(); });
 ["timeupdate", "seeked"].forEach((ev) => player.addEventListener(ev, updateLaneHead));
+// BirdNET scores 3-second windows, so one bird or voice shows up as a run of identical hits: merge them
+function mergeDets(dets) {
+  const out = [];
+  [...dets].sort((a, b) => a.start - b.start).forEach((d) => {
+    const label = d.common_name || d.scientific_name || "?", prev = out.find((o) => o.label === label && d.start <= o.end + 0.5);
+    if (prev) { prev.end = Math.max(prev.end, d.end); prev.n += 1; prev.conf = Math.max(prev.conf, +d.confidence || 0); }
+    else out.push({ label, start: d.start, end: d.end, n: 1, conf: +d.confidence || 0, kind: d.kind || (d.scientific_name && d.scientific_name === d.common_name ? "sound_event" : "species") });
+  });
+  return out;
+}
 $("#liveplay").addEventListener("click", () => { if (!player.src) return; player.paused ? player.play().catch(() => {}) : player.pause(); });
 
 let LANEDUR = 0;
@@ -1071,18 +1148,24 @@ function renderLanes(rep) {
   const d = rep.detectors || {}, dur = LANEDUR = +(rep.input || {}).duration_s || 0;
   const pct = (t) => `${Math.max(0, Math.min(100, (+t / (dur || 1)) * 100)).toFixed(2)}%`;
   const wid = (a, b) => `max(6px, ${Math.max(0, Math.min(100, ((+b - +a) / (dur || 1)) * 100)).toFixed(2)}%)`;
-  const seg = (a, b, label, title) => `<button class="seg" style="left:${pct(a)};width:${wid(a, b)}" data-t="${+a || 0}" title="${esc(title || label)}">${esc(label)}</button>`;
+  const seg = (a, b, label, title, cls = "") => `<button class="seg ${cls}" style="left:${pct(a)};width:${wid(a, b)}" data-t="${+a || 0}" title="${esc(title || label)}">${esc(label)}</button>`;
   const enf = d.enf || {}, tr = enf.track || {}, bio = d.bioacoustics || {}, sp = d.speech || {}, ac = d.aircraft || {}, to = d.tones || {};
   const lanes = [
     ["enf", "ENF hum", enf.status === "ok" && enf.nominal_frequency ? [seg((tr.times || [0])[0] || 0, (tr.times || []).slice(-1)[0] || dur, `${enf.nominal_frequency} Hz hum`, enf.interpretation)] : [], enf.status],
-    ["bird", "Birds", ((bio.birdnet || {}).detections || []).map((x) => seg(x.start, x.end, `${x.common_name} ${num(x.confidence)}`)), bio.status],
+    ["bird", "BirdNET", mergeDets((bio.birdnet || {}).detections || []).map((x) => seg(x.start, x.end,
+      `${x.label}${x.n > 1 ? " ×" + x.n : ""}`, `${x.label}${x.kind === "sound_event" ? " (sound event, not a species)" : ""} · best ${num(x.conf)} · ${fmtT(x.start)}–${fmtT(x.end)}`, x.kind === "sound_event" ? "ev" : "")), bio.status],
     ["speech", "Speech", (sp.segments || []).map((x) => seg(x.start, x.end, x.text, `${fmtT(x.start)} ${x.text}`)), sp.status],
     ["air", "Aircraft", (ac.events || []).map((x) => seg(x.start, x.end, `pass${x.est_speed_kts ? " ~" + num(x.est_speed_kts, 0) + " kt" : ""}`)), ac.status],
     ["tone", "Tones", (to.phone_tones || []).map((x) => seg(x.start, x.end, x.best || "tone")).concat((to.sirens || []).map((x) => seg(x.start, x.end, `siren ${x.type || ""}`))), to.status],
   ];
   $("#legend").innerHTML = lanes.map(([k, name]) => `<span style="--c:var(${DCOL[k]})"><i></i>${name}</span>`).join("");
-  $("#lanes").innerHTML = lanes.map(([k, name, segs, st]) => `<div class="lane" style="--c:var(${DCOL[k]})"><span class="ln"><i></i>${name}</span><div class="lt">${segs.join("") ||
+  const ms = window.AudioContext ? "" : " disabled title=\"This browser has no Web Audio\"";
+  $("#lanes").innerHTML = lanes.map(([k, name, segs, st]) => `<div class="lane" data-k="${k}" style="--c:var(${DCOL[k]})"><span class="ln"><i></i><span class="lname">${name}</span>
+      <button class="m" data-k="${k}" aria-pressed="false" aria-label="Mute ${name}" title="Mute: filter out this lane's frequency band"${ms}>M</button><button class="s" data-k="${k}" aria-pressed="false" aria-label="Solo ${name}" title="Solo: play only this lane's frequency band"${ms}>S</button></span><div class="lt">${segs.join("") ||
     `<span class="none">${st ? (st === "ok" ? "nothing found" : esc(st)) : "not run"}</span>`}</div></div>`).join("") + '<span class="lanehead" id="lanehead"></span>';
+  $$("#lanes .m").forEach((b) => b.addEventListener("click", () => toggleMix("mute", b.dataset.k)));
+  $$("#lanes .s").forEach((b) => b.addEventListener("click", () => toggleMix("solo", b.dataset.k)));
+  paintMix(); buildMix();
   $$("#lanes .seg").forEach((b) => b.addEventListener("click", () => seek(+b.dataset.t, true)));
   $("#lanes").onclick = (e) => {
     if (e.target.closest(".seg") || e.target.closest(".ln")) return;
@@ -1094,7 +1177,7 @@ function renderLanes(rep) {
 function updateLaneHead() {
   const h = $("#lanehead"); if (!h || !LANEDUR) return;
   const f = Math.max(0, Math.min(1, player.currentTime / LANEDUR));
-  h.style.left = `calc(130px + (100% - 130px) * ${f.toFixed(4)})`;
+  h.style.left = `calc(var(--lnw) + (100% - var(--lnw)) * ${f.toFixed(4)})`;
   $("#liveclock").textContent = `${fmtT(player.currentTime)} / ${fmtT(LANEDUR)}`;
 }
 

@@ -191,15 +191,21 @@ tr.dismissed .xbtn:hover{color:var(--ok);border-color:var(--ok)}
 #scope{width:100%;height:110px;background:var(--bg);border-radius:12px}
 .legend{display:flex;gap:.9rem;flex-wrap:wrap;font-size:12.5px;color:var(--muted)}.legend span{display:flex;align-items:center;gap:.35rem}
 .legend i{width:10px;height:10px;border-radius:3px;background:var(--c)}
-.lanes{position:relative}
+.lanes{position:relative;--lnw:190px}
 .lane{display:flex;align-items:center;height:32px;border-top:1px solid var(--line)}
-.lane .ln{width:130px;flex:none;font-size:12.5px;display:flex;align-items:center;gap:.45rem}
+.lane .ln{width:var(--lnw);flex:none;font-size:12.5px;display:flex;align-items:center;gap:.4rem;padding-right:.5rem}
+.lane .lname{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lane .m,.lane .s{width:24px;height:24px;padding:0;border-radius:6px;font-size:11px;font-weight:700;line-height:1;background:var(--raised);color:var(--muted)}
+.lane .m[aria-pressed=true]{background:var(--bad);border-color:var(--bad);color:#fff}
+.lane .s[aria-pressed=true]{background:var(--tone);border-color:var(--tone);color:#1A1733}
+.lane.muted .lt,.lane.muted .lname,.lane.muted .ln i{opacity:.35}
+.lane .seg.ev{background:transparent;box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--c) 70%,transparent);font-style:italic}
 .lane .ln i{width:8px;height:8px;border-radius:50%;background:var(--c);box-shadow:0 0 8px var(--c)}
 .lane .lt{position:relative;flex:1;height:100%}
 .lane .seg{position:absolute;top:6px;height:20px;min-width:6px;border:0;border-radius:99px;padding:0 .5rem;font-size:11px;color:var(--fg);text-align:left;white-space:nowrap;overflow:hidden;background:color-mix(in srgb,var(--c) 30%,transparent)}
 .lane .seg:hover{background:color-mix(in srgb,var(--c) 55%,transparent)}
 .lane .none{font-size:11.5px;color:var(--muted)}
-.lanehead{position:absolute;top:0;bottom:0;width:2px;background:#FF5C8A;box-shadow:0 0 12px #FF5C8A;pointer-events:none;left:130px}
+.lanehead{position:absolute;top:0;bottom:0;width:2px;background:#FF5C8A;box-shadow:0 0 12px #FF5C8A;pointer-events:none;left:var(--lnw)}
 #radar{width:100%;max-width:330px;margin:0 auto;display:block}
 #radar .ring{fill:none;stroke:var(--line)}#radar .shape{fill:var(--acc);fill-opacity:.28;stroke:var(--acc);stroke-width:2;transition:all 1.2s cubic-bezier(.2,.8,.2,1)}
 #radar text{font:11.5px "Inter",sans-serif;fill:var(--muted)}
