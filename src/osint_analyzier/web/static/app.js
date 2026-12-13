@@ -38,9 +38,13 @@ async function loadCaps() {
       pill(c.speech_backend ? `Whisper: ${c.speech_backend}` : "Whisper (not installed)", !!c.speech_backend, true),
       pill(cl.ready ? `Claude: ${cl.backend === "cli" ? "CLI" : "API"} ready` : "Claude (not available)", !!cl.ready, true),
     ].join("");
+    const pills = $$("#caps .pill"), bad = pills.filter((x) => x.classList.contains("bad")).length, warn = pills.filter((x) => x.classList.contains("warn")).length;
+    const ready = pills.length - bad - warn;
+    $(".capsbox").className = "capsbox " + (bad ? "bad" : warn ? "warn" : "ok");
+    $("#capstext").textContent = `${ready} of ${pills.length} tools ready`;
     if (!cl.ready) { $("#claude").disabled = true; $("#claude").checked = false; $("#claudebtn").disabled = true; $("#claudebtn").title = "Install the claude CLI or set ANTHROPIC_API_KEY"; }
-    if (!(c.yt_dlp && c.yt_dlp.installed)) $("[data-tab=yt]").title = "yt-dlp is not installed (uv pip install yt-dlp)";
-  } catch (e) { $("#caps").innerHTML = '<span class="pill bad">backend unreachable</span>'; }
+    if (!(c.yt_dlp && c.yt_dlp.installed)) $(".srccard[data-tab=yt]").title = "yt-dlp is not installed (uv pip install yt-dlp)";
+  } catch (e) { $("#caps").innerHTML = '<span class="pill bad">backend unreachable</span>'; $(".capsbox").className = "capsbox bad"; $("#capstext").textContent = "Backend unreachable"; }
 }
 
 // ---------------------------------------------------------------- input panel
@@ -48,15 +52,61 @@ const ytRe = /^https?:\/\/((www|m|music)\.)?(youtube\.com|youtube-nocookie\.com|
 const igRe = /^https?:\/\/((www|m)\.)?(instagram\.com|instagr\.am)\/([^/?#]+\/)?(p|reels?|tv)\/[A-Za-z0-9_-]{5,}/i;
 function ytValid() { const v = $("#yturl").value.trim(); return ytRe.test(v) || igRe.test(v); }
 let IMGS = [];
-function updateGo() { $("#go").disabled = TAB === "file" ? !FILE : TAB === "img" ? !IMGS.length : !ytValid(); }
+const PENDING_FRAMES = {};
+function updateGo() { $("#go").disabled = TAB === "file" ? !FILE : TAB === "img" ? !IMGS.length : !ytValid(); updateSummary(); }
 function setTab(t) {
   TAB = t;
-  $$(".tabs.big .tab").forEach((x) => x.classList.toggle("active", x.dataset.tab === t));
+  $$(".srccard").forEach((x) => { x.classList.toggle("active", x.dataset.tab === t); x.setAttribute("aria-selected", x.dataset.tab === t); });
   $("#pane-file").hidden = t !== "file"; $("#pane-yt").hidden = t !== "yt"; $("#pane-img").hidden = t !== "img";
-  $(".opts").hidden = t === "img";
+  $("#audiosteps").hidden = t === "img"; $("#clipwin").hidden = t === "img";
   updateGo();
 }
-$$(".tabs.big .tab").forEach((t) => t.addEventListener("click", () => setTab(t.dataset.tab)));
+$$(".srccard").forEach((t) => t.addEventListener("click", () => setTab(t.dataset.tab)));
+
+// frames for visual geolocation, grabbed from the video once the run finishes
+const FRAME_MODES = {
+  none: ["", "", "Audio only. You can still grab frames later from the run's Visuals tab."],
+  every: ["Grab a frame every (s)", "5", "Frames are grabbed when the run finishes and appear in its Visuals tab."],
+  scene: ["Scene-change threshold (0–1)", "0.3", "A frame is grabbed whenever the shot changes."],
+  times: ["Times in seconds (or m:ss)", "12, 45.5, 1:30", "One frame at each time you list, counted from the clip start."],
+};
+let FMODE = "none";
+function setFrameMode(m) {
+  FMODE = m;
+  $$("#framemodes .chip").forEach((x) => x.classList.toggle("active", x.dataset.mode === m));
+  const [label, ph, note] = FRAME_MODES[m];
+  $("#framefields").hidden = m === "none"; $("#flabel").textContent = label; $("#fval").placeholder = ph; $("#fval").value = "";
+  $("#fnote").textContent = note + (m !== "none" ? " Audio-only files have no video, so no frames." : "");
+  updateSummary();
+}
+$$("#framemodes .chip").forEach((x) => x.addEventListener("click", () => setFrameMode(x.dataset.mode)));
+const parseTimes = (v) => v.split(/[,;\s]+/).filter(Boolean).map((x) => x.includes(":") ? x.split(":").reduce((a, b) => a * 60 + (+b), 0) : +x).filter((x) => !isNaN(x));
+function frameRequest() {
+  if (FMODE === "none" || TAB === "img") return null;
+  const v = $("#fval").value.trim() || $("#fval").placeholder, max = +$("#fmax").value || 12;
+  if (FMODE === "every") return { every_s: +v || 5, times: [], scene: null, max_frames: max };
+  if (FMODE === "scene") return { scene: +v || 0.3, times: [], every_s: null, max_frames: max };
+  const times = parseTimes(v);
+  return times.length ? { times, every_s: null, scene: null, max_frames: max } : null;
+}
+function updateSummary() {
+  const li = (k, v, c) => `<li style="--dc:var(${c})"><span><span class="k">${esc(k)}</span>${esc(v)}</span></li>`;
+  const src = TAB === "file" ? (FILE ? FILE.name : "Audio or video file · none chosen yet")
+    : TAB === "yt" ? ($("#yturl").value.trim() || "Video link · none pasted yet")
+    : (IMGS.length ? `${IMGS.length} image(s)` : "Screengrabs · none chosen yet");
+  const out = [li("Source", src, "--acc")];
+  if (TAB === "img") out.push(li("Next", "Open the run's Visuals tab to geolocate", "--speech"));
+  else {
+    const dets = $$("input[name=det]:checked").map((x) => x.value);
+    const fr = frameRequest();
+    out.push(li("Frames", FMODE === "none" ? "None" : fr ? `${$$("#framemodes .chip.active")[0].textContent} · ${fr.every_s ?? fr.scene ?? fr.times.join(", ")} · max ${fr.max_frames}` : "Enter at least one time", "--speech"));
+    out.push(li("Detectors", `${dets.length} of 5 on`, "--bird"));
+    if (dets.includes("enf") && $("#enfmatch").checked) out.push(li("Downloads", "Grid logs if needed, about 70 MB a month (cached)", "--enf"));
+  }
+  $("#runsummary").innerHTML = out.join("");
+}
+["#fval", "#fmax"].forEach((id) => $(id).addEventListener("input", updateSummary));
+$$("input[name=det], #enfmatch").forEach((x) => x.addEventListener("change", updateSummary));
 const drop = $("#drop"), fileIn = $("#file");
 const setFile = (f) => { FILE = f || null; $("#filename").textContent = f ? `${f.name} · ${(f.size / 1e6).toFixed(1)} MB` : ""; updateGo(); };
 drop.addEventListener("click", () => fileIn.click());
@@ -117,6 +167,7 @@ $("#go").addEventListener("click", async () => {
   try {
     const { run_id } = await api(endpoint, { method: "POST", body: fd });
     RUN = run_id; $("#results").hidden = true;
+    const fr = frameRequest(); if (fr) PENDING_FRAMES[run_id] = fr;
     loadRuns(); poll(run_id);
   } catch (e) { fail(e.message); }
 });
@@ -142,6 +193,13 @@ async function poll(id) {
   $("#progress").hidden = true; updateGo(); loadRuns();
   if (j.status === "error") { $("#status").className = "err"; $("#status").textContent = "Failed: " + j.error; return; }
   $("#status").className = "muted"; $("#status").textContent = "Done · " + id;
+  const fr = PENDING_FRAMES[id]; delete PENDING_FRAMES[id];
+  if (fr) {
+    $("#status").textContent = "Grabbing frames for the Visuals tab…"; $("#progress").hidden = false;
+    try { await api(runUrl("/visuals/frames"), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(fr) }); $("#status").textContent = "Done · " + id; }
+    catch (e) { $("#status").className = "err"; $("#status").textContent = "Run done, but no frames: " + e.message; }
+    $("#progress").hidden = true;
+  }
   const full = await api(runUrl());
   render(full.report);
 }
@@ -153,29 +211,45 @@ async function openRun(id) {
   try {
     const j = await api(`/api/runs/${encodeURIComponent(id)}/status`);
     if (j.status === "done") { const full = await api(runUrl()); render(full.report); }
-    else if (j.status === "error") { $("#results").hidden = true; $("#log").hidden = false; $("#log").innerHTML = `<div class="err">${esc(j.error)}</div>`; }
-    else { $("#results").hidden = true; $("#progress").hidden = false; poll(id); }
+    else if (j.status === "error") { showHome(); $("#log").hidden = false; $("#log").hidden = false; $("#log").innerHTML = `<div class="err">${esc(j.error)}</div>`; }
+    else { showHome(); $("#progress").hidden = false; poll(id); }
   } catch (e) { fail(e.message); }
 }
 
 // ---------------------------------------------------------------- recent runs
+let RUNS = [], RFILTER = "all";
+const SRC_COLOR = { youtube: "--enf", instagram: "--air", file: "--acc2", images: "--speech" };
 async function loadRuns() {
-  try {
-    const runs = await api("/api/runs");
+  try { RUNS = await api("/api/runs"); drawRuns(); }
+  catch (e) { $("#runs").innerHTML = `<p class="err small">${esc(e.message)}</p>`; }
+}
+function drawRuns() {
+  const q = $("#runsearch").value.trim().toLowerCase();
+  const runs = RUNS.filter((r) => (RFILTER === "all" || r.source_type === RFILTER) && (!q || `${r.title} ${r.headline} ${r.id}`.toLowerCase().includes(q)));
+  $("#runcount").textContent = RUNS.length ? (runs.length === RUNS.length ? RUNS.length : `${runs.length} of ${RUNS.length}`) : "";
+  {
     $("#runs").innerHTML = runs.length ? runs.map((r) => {
       const when = r.mtime ? new Date(r.mtime * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
       const st = r.status ? `<span class="badge ${r.status === "error" ? "bad" : "warn"}">${esc(r.status)}</span>` : "";
       const src = r.source_type === "youtube" ? '<span class="badge yt">YouTube</span>' : r.source_type === "instagram" ? '<span class="badge ig">Instagram</span>' : r.source_type === "file" ? '<span class="badge file">file</span>' : r.source_type === "images" ? '<span class="badge file">images</span>' : "";
-      const nimg = r.images ? `<span class="badge">🖼 ${r.images}</span>` : "";
+      const nimg = r.images ? `<span class="badge">${r.images} img</span>` : "";
       const grid = r.grid ? `<span class="badge">${esc(r.grid)} Hz</span>` : "";
-      return `<div class="run ${r.id === RUN ? "active" : ""}" data-id="${esc(r.id)}" title="${esc(r.headline || r.title || r.id)}">
-        <div class="t">${esc(r.title || r.id)}</div><div class="m">${src}${grid}${nimg}${st}<span>${esc(when)}</span></div></div>`;
-    }).join("") : '<p class="muted small">No saved runs yet.</p>';
-    $$(".run").forEach((el) => el.addEventListener("click", () => openRun(el.dataset.id)));
-  } catch (e) { $("#runs").innerHTML = `<p class="err small">${esc(e.message)}</p>`; }
+      return `<div class="run ${r.id === RUN ? "active" : ""}" data-id="${esc(r.id)}" title="${esc(r.headline || r.title || r.id)}" style="--rc:var(${SRC_COLOR[r.source_type] || "--muted"})" tabindex="0" role="button">
+        <div class="t">${esc(r.title || r.id)}</div><div class="m">${src}${grid}${nimg}${st}<span class="when">${esc(when)}</span></div></div>`;
+    }).join("") : `<p class="muted small">${RUNS.length ? "No runs match." : "No saved runs yet."}</p>`;
+    $$(".run").forEach((el) => {
+      el.addEventListener("click", () => openRun(el.dataset.id));
+      el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openRun(el.dataset.id); } });
+    });
+  }
 }
+$("#runsearch").addEventListener("input", drawRuns);
+$$("#runfilters .chip").forEach((x) => x.addEventListener("click", () => {
+  RFILTER = x.dataset.f; $$("#runfilters .chip").forEach((y) => y.classList.toggle("active", y === x)); drawRuns();
+}));
+function showHome() { $("#home").hidden = false; $("#results").hidden = true; }
 $("#refreshruns").addEventListener("click", loadRuns);
-$("#newrun").addEventListener("click", () => { RUN = null; $("#results").hidden = true; $("#status").textContent = ""; $("#log").hidden = true; $("#progress").hidden = true; $$(".run").forEach((r) => r.classList.remove("active")); window.scrollTo({ top: 0, behavior: "smooth" }); });
+$("#newrun").addEventListener("click", () => { RUN = null; showHome(); $("#status").textContent = ""; $("#log").hidden = true; $("#progress").hidden = true; $$(".run").forEach((r) => r.classList.remove("active")); window.scrollTo({ top: 0, behavior: "smooth" }); });
 
 // ---------------------------------------------------------------- audio player + timestamps
 const player = $("#player");
@@ -209,7 +283,7 @@ const statusBadge = (s) => `<span class="badge ${s === "ok" ? "ok" : s === "erro
 
 function render(rep) {
   REPORT = rep;
-  $("#results").hidden = false;
+  $("#results").hidden = false; $("#home").hidden = true;
   $$(".run").forEach((r) => r.classList.toggle("active", r.dataset.id === RUN));
   const inp = rep.input || {}, src = rep.source || {};
   $("#runtitle").textContent = inp.file || RUN;
@@ -228,7 +302,7 @@ function render(rep) {
   const d = rep.detectors || {};
   renderENF(d.enf); renderVisuals(rep); setRTab(imagesOnly ? "visuals" : RTAB);
   renderAircraft(d.aircraft, d.adsb); renderTones(d.tones); renderBio(d.bioacoustics); renderSpeech(d.speech);
-  window.scrollTo({ top: $("#results").offsetTop - 60, behavior: "smooth" });
+  window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 function renderSummary(rep) {
@@ -867,4 +941,4 @@ function renderSpeech(s) {
   });
 }
 
-loadCaps(); loadRuns();
+loadCaps(); loadRuns(); updateSummary();

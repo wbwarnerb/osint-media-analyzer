@@ -3,102 +3,150 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>osint-analyzier · audio geolocation workstation</title>
-<link rel="stylesheet" href="/static/style.css">
+<title>osint-analyzier · audio &amp; image geolocation workstation</title>
+<link rel="stylesheet" href="/static/style.css?v=3">
 </head>
 <body>
 <header>
-  <div class="brand"><span class="dot"></span> osint-analyzier <small>audio geolocation workstation</small></div>
-  <div id="caps" class="caps"></div>
+  <div class="brand"><span class="logo">osint<b>·</b>analyzier</span> <small>audio &amp; image geolocation workstation</small></div>
+  <details class="capsbox">
+    <summary id="capsum"><span class="sdot"></span><span id="capstext">Checking tools…</span></summary>
+    <div id="caps" class="caps"></div>
+  </details>
 </header>
 
 <div class="layout">
 <aside id="sidebar">
-  <div class="row"><h3>Recent runs</h3><span class="spacer"></span><button id="refreshruns" class="btn tiny" title="Refresh">↻</button></div>
-  <button id="newrun" class="btn wide">＋ New analysis</button>
+  <button id="newrun" class="btn wide primary">＋ New analysis</button>
+  <div class="row"><h3>Past runs</h3><span id="runcount" class="muted small"></span><span class="spacer"></span><button id="refreshruns" class="btn tiny" title="Refresh" aria-label="Refresh runs">↻</button></div>
+  <label class="search"><input id="runsearch" type="search" placeholder="Search runs" autocomplete="off"></label>
+  <div id="runfilters" class="chips">
+    <button class="chip active" data-f="all">All</button><button class="chip" data-f="file">Uploads</button><button class="chip" data-f="youtube">YouTube</button><button class="chip" data-f="instagram">Instagram</button><button class="chip" data-f="images">Images</button>
+  </div>
   <div id="runs" class="runs"><p class="muted small">Loading…</p></div>
 </aside>
 
 <main>
-  <section class="card" id="input-card">
-    <div class="tabs big" role="tablist">
-      <div class="tab active" data-tab="file" role="tab">⬆ Upload audio / video</div>
-      <div class="tab" data-tab="yt" role="tab">▶ Video link</div>
-      <div class="tab" data-tab="img" role="tab">🖼 Screengrabs</div>
+  <section id="home">
+    <div class="home-head">
+      <h1>New analysis</h1>
+      <p class="muted">Geolocate a recording from what it sounds like, and images from what they show.</p>
     </div>
+    <div class="home-grid">
+    <div class="home-main" id="input-card">
 
-    <div id="pane-img" class="pane" hidden>
-      <div id="imgdrop" class="drop" tabindex="0">
-        <input type="file" id="imgfiles" hidden multiple accept="image/*,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff">
-        <div class="big">Drop screengrabs or photos here</div>
-        <div class="muted">or <a href="#" id="imgbrowse">browse</a> · .jpg .png .webp … (several at once is fine). Starts an images-only run; open the Visuals tab to geolocate.</div>
-        <div id="imgnames" class="filename"></div>
-      </div>
-    </div>
+      <section class="step">
+        <div class="steplabel">1 · Source</div>
+        <div class="srccards" role="tablist">
+          <button class="srccard active" data-tab="file" role="tab"><b>Audio or video file</b><small>Upload from this computer</small></button>
+          <button class="srccard" data-tab="yt" role="tab"><b>Video link</b><small>YouTube or Instagram</small></button>
+          <button class="srccard" data-tab="img" role="tab"><b>Screengrabs only</b><small>Photos or frames, no audio</small></button>
+        </div>
 
-    <div id="pane-file" class="pane">
-      <div id="drop" class="drop" tabindex="0">
-        <input type="file" id="file" hidden
-          accept="audio/*,video/*,.wav,.mp3,.m4a,.aac,.ogg,.oga,.opus,.flac,.mp4,.mov,.webm,.mkv,.m4v,.avi,.3gp">
-        <div class="big">Drop an audio or video file here</div>
-        <div class="muted">or <a href="#" id="browse">browse</a> · .wav .mp3 .m4a .ogg .flac .mp4 .mov .webm .mkv …</div>
-        <div id="filename" class="filename"></div>
-      </div>
-    </div>
-
-    <div id="pane-yt" class="pane" hidden>
-      <label class="field">YouTube or Instagram link
-        <input id="yturl" type="url" spellcheck="false" autocomplete="off"
-               placeholder="https://www.youtube.com/watch?v=…   ·   https://youtu.be/…   ·   https://www.instagram.com/reel/…   ·   https://www.instagram.com/p/…">
-      </label>
-      <div id="yturlmsg" class="small muted">Downloaded with yt-dlp. YouTube: the audio stream is analysed (the video is fetched later only if you grab frames).
-        Instagram: a reel's audio is analysed and its video kept for frame grabs; photos and carousel images go straight to the Visuals tab.
-        Posts that need a login only work if you start the app with your own Instagram session (see README). Use the clip window below to analyse only a slice.</div>
-    </div>
-
-    <details class="opts" open>
-      <summary>Analysis options</summary>
-      <div class="grid">
-        <div class="field">Detectors
-          <div class="checks">
-            <label><input type="checkbox" name="det" value="enf" checked> ENF hum</label>
-            <label><input type="checkbox" name="det" value="bioacoustics" checked> Bioacoustics</label>
-            <label><input type="checkbox" name="det" value="speech" checked> Speech</label>
-            <label><input type="checkbox" name="det" value="aircraft" checked> Aircraft</label>
-            <label><input type="checkbox" name="det" value="tones" checked> Sirens &amp; phone tones</label>
+        <div id="pane-file" class="pane">
+          <div id="drop" class="drop" tabindex="0">
+            <input type="file" id="file" hidden
+              accept="audio/*,video/*,.wav,.mp3,.m4a,.aac,.ogg,.oga,.opus,.flac,.mp4,.mov,.webm,.mkv,.m4v,.avi,.3gp">
+            <div class="big">Drop an audio or video file</div>
+            <div class="muted small">or <a href="#" id="browse">browse</a> · .wav .mp3 .m4a .ogg .flac .mp4 .mov .webm .mkv …</div>
+            <div id="filename" class="filename"></div>
           </div>
         </div>
-        <label class="field">Clip start (s) <input id="start_s" inputmode="decimal" placeholder="0"></label>
-        <label class="field">Clip duration (s) <input id="duration_s" inputmode="decimal" placeholder="whole recording"></label>
-        <label class="field">Candidate lat (ADS-B) <input id="lat" inputmode="decimal" placeholder="47.6062"></label>
-        <label class="field">Candidate lon (ADS-B) <input id="lon" inputmode="decimal" placeholder="-122.3321"></label>
-        <label class="field">Radius (km) <input id="radius" inputmode="decimal" value="40"></label>
-        <label class="field">Recorded at (ISO, optional) <input id="recorded" placeholder="2026-06-01T14:30:00Z"></label>
-        <label class="field">Species to range-check <input id="species" placeholder="Turdus merula, Corvus corax"></label>
-        <label class="field">Whisper model
-          <select id="wmodel"><option>tiny</option><option selected>base</option><option>small</option><option>medium</option><option>large-v3</option></select>
-        </label>
-        <label class="field">ENF reference CSV (optional) <input type="file" id="enfref" accept=".csv,text/csv"></label>
-        <label class="field">Grid-log search from (UTC, optional) <input id="enffrom" type="date"></label>
-        <label class="field">…to <input id="enfto" type="date"></label>
-        <div class="field">Options
+
+        <div id="pane-yt" class="pane panel" hidden>
+          <label class="field">YouTube or Instagram link
+            <input id="yturl" type="url" spellcheck="false" autocomplete="off"
+                   placeholder="https://www.youtube.com/watch?v=…  ·  https://youtu.be/…  ·  https://www.instagram.com/reel/…  ·  /p/…">
+          </label>
+          <div id="yturlmsg" class="small muted">Fetched with yt-dlp. YouTube: the audio is analysed (the video is fetched only if you grab frames).
+            Instagram: a reel's audio is analysed and its video kept for frames; photos and carousels go straight to visual geolocation.
+            Posts that need a login only work if you start the app with your own Instagram session (see README).</div>
+        </div>
+
+        <div id="pane-img" class="pane" hidden>
+          <div id="imgdrop" class="drop" tabindex="0">
+            <input type="file" id="imgfiles" hidden multiple accept="image/*,.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff">
+            <div class="big">Drop screengrabs or photos</div>
+            <div class="muted small">or <a href="#" id="imgbrowse">browse</a> · .jpg .png .webp … several at once is fine</div>
+            <div class="muted small">An images-only run: no audio detectors. Open its Visuals tab to geolocate. People in images are never identified.</div>
+            <div id="imgnames" class="filename"></div>
+          </div>
+        </div>
+
+        <div id="clipwin" class="fields two">
+          <label class="field">Clip start (s) <input id="start_s" inputmode="decimal" placeholder="0"></label>
+          <label class="field">Clip duration (s) <input id="duration_s" inputmode="decimal" placeholder="whole recording"></label>
+        </div>
+      </section>
+
+      <div id="audiosteps">
+      <section class="step" id="framestep">
+        <div class="steplabel">2 · Frames for visual geolocation</div>
+        <div class="chips" id="framemodes">
+          <button class="chip active" data-mode="none">No frames</button>
+          <button class="chip" data-mode="every">Every N seconds</button>
+          <button class="chip" data-mode="scene">On scene changes</button>
+          <button class="chip" data-mode="times">At specific times</button>
+        </div>
+        <div class="fields two" id="framefields" hidden>
+          <label class="field"><span id="flabel">Grab a frame every (s)</span> <input id="fval" inputmode="decimal"></label>
+          <label class="field">Max frames <input id="fmax" inputmode="numeric" value="12"></label>
+        </div>
+        <div class="small muted" id="fnote">Audio only. Video files and links can have frames grabbed for the Visuals tab, now or later from the run's player.</div>
+      </section>
+
+      <section class="step">
+        <div class="steplabel">3 · What to listen for</div>
+        <div class="dets">
+          <label class="det" style="--c:var(--enf)"><input type="checkbox" name="det" value="enf" checked><span class="sw"></span><span><b>ENF mains hum</b><small>Grid hum: 50 vs 60 Hz, then grid and start time</small></span></label>
+          <label class="det" style="--c:var(--bird)"><input type="checkbox" name="det" value="bioacoustics" checked><span class="sw"></span><span><b>Birds &amp; wildlife</b><small>BirdNET species, GBIF range overlap</small></span></label>
+          <label class="det" style="--c:var(--speech)"><input type="checkbox" name="det" value="speech" checked><span class="sw"></span><span><b>Speech</b><small>Transcript, language and place names (Whisper)</small></span></label>
+          <label class="det" style="--c:var(--air)"><input type="checkbox" name="det" value="aircraft" checked><span class="sw"></span><span><b>Aircraft</b><small>Passes over the mic, matched to ADS-B</small></span></label>
+          <label class="det" style="--c:var(--tone)"><input type="checkbox" name="det" value="tones" checked><span class="sw"></span><span><b>Sirens &amp; phone tones</b><small>Country-specific sirens and dial tones</small></span></label>
+        </div>
+      </section>
+
+      <section class="step">
+        <div class="steplabel">4 · What you already know <span class="muted">· optional</span></div>
+        <div class="fields">
+          <label class="field">Recorded at (ISO time) <input id="recorded" placeholder="2026-06-01T14:30:00Z"></label>
+          <label class="field">Candidate latitude <input id="lat" inputmode="decimal" placeholder="47.6062"></label>
+          <label class="field">Candidate longitude <input id="lon" inputmode="decimal" placeholder="-122.3321"></label>
+          <label class="field">Radius (km) <input id="radius" inputmode="decimal" value="40"></label>
+          <label class="field">Species to range-check <input id="species" placeholder="Turdus merula, Corvus corax"></label>
+        </div>
+        <details class="opts panel">
+          <summary>Advanced <span class="muted small">· Whisper model, ENF reference CSV, grid-log dates, BirdNET, GBIF, ADS-B</span></summary>
+          <div class="fields">
+            <label class="field">Whisper model
+              <select id="wmodel"><option>tiny</option><option selected>base</option><option>small</option><option>medium</option><option>large-v3</option></select>
+            </label>
+            <label class="field">ENF reference CSV <input type="file" id="enfref" accept=".csv,text/csv"></label>
+            <label class="field">Grid-log search from (UTC) <input id="enffrom" type="date"></label>
+            <label class="field">…to <input id="enfto" type="date"></label>
+          </div>
           <div class="checks">
             <label><input type="checkbox" id="adsb"> Query ADS-B near lat/lon</label>
             <label><input type="checkbox" id="birdnet" checked> BirdNET</label>
-            <label><input type="checkbox" id="gbif" checked> GBIF</label>
-            <label><input type="checkbox" id="claude"> Claude synthesis</label>
+            <label><input type="checkbox" id="gbif" checked> GBIF range lookup</label>
             <label title="Downloads public GB (NESO) and Nordic (Fingrid) frequency logs, ~70 MB a month, cached"><input type="checkbox" id="enfmatch" checked> Match hum to grid logs</label>
           </div>
-        </div>
+        </details>
+      </section>
       </div>
-    </details>
-
-    <div class="row">
-      <button id="go" class="primary" disabled>Analyze</button>
-      <span id="status" class="muted"></span>
     </div>
-    <div id="progress" class="progress" hidden><div class="bar"><i></i></div></div>
-    <div id="log" class="log" hidden></div>
+
+    <aside class="runpanel panel">
+      <h2>Ready to run</h2>
+      <ul id="runsummary" class="summary"></ul>
+      <label class="claudeopt"><input type="checkbox" id="claude"><span>Claude synthesis<small>Only the structured findings are sent, never the audio or images.</small></span></label>
+      <button id="go" class="primary big" disabled>Analyze</button>
+      <span id="status" class="muted small"></span>
+      <div id="progress" class="progress" hidden><div class="bar"><i></i></div></div>
+      <div id="log" class="log" hidden></div>
+      <p class="small muted">Runs locally. The run joins Past runs when it finishes.</p>
+    </aside>
+    </div>
   </section>
 
   <section id="results" hidden>
@@ -178,6 +226,6 @@
   </section>
 </main>
 </div>
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=3"></script>
 </body>
 </html>
