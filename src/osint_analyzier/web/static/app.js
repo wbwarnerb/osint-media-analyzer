@@ -153,7 +153,7 @@ $("#go").addEventListener("click", async () => {
     try {
       const { run_id } = await api("/api/visual-runs", { method: "POST", body: fd });
       RUN = run_id; loadRuns(); setImgs([]); $("#status").textContent = "Done · " + run_id;
-      const full = await api(runUrl()); render(full.report);
+      const full = await api(runUrl()); needsReview(full.report) ? showReview(full.report) : render(full.report);
     } catch (e) { fail(e.message); }
     return;
   }
@@ -201,7 +201,7 @@ async function poll(id) {
     $("#progress").hidden = true;
   }
   const full = await api(runUrl());
-  render(full.report);
+  needsReview(full.report) ? showReview(full.report) : render(full.report);
 }
 
 async function openRun(id) {
@@ -247,7 +247,7 @@ $("#runsearch").addEventListener("input", drawRuns);
 $$("#runfilters .chip").forEach((x) => x.addEventListener("click", () => {
   RFILTER = x.dataset.f; $$("#runfilters .chip").forEach((y) => y.classList.toggle("active", y === x)); drawRuns();
 }));
-function showHome() { $("#home").hidden = false; $("#results").hidden = true; }
+function showHome() { $("#home").hidden = false; $("#results").hidden = true; $("#review").hidden = true; }
 $("#refreshruns").addEventListener("click", loadRuns);
 $("#newrun").addEventListener("click", () => { RUN = null; showHome(); $("#status").textContent = ""; $("#log").hidden = true; $("#progress").hidden = true; $$(".run").forEach((r) => r.classList.remove("active")); window.scrollTo({ top: 0, behavior: "smooth" }); });
 
@@ -283,7 +283,7 @@ const statusBadge = (s) => `<span class="badge ${s === "ok" ? "ok" : s === "erro
 
 function render(rep) {
   REPORT = rep;
-  $("#results").hidden = false; $("#home").hidden = true;
+  $("#results").hidden = false; $("#home").hidden = true; $("#review").hidden = true;
   $$(".run").forEach((r) => r.classList.toggle("active", r.dataset.id === RUN));
   const inp = rep.input || {}, src = rep.source || {};
   $("#runtitle").textContent = inp.file || RUN;
@@ -307,12 +307,13 @@ function render(rep) {
 
 function renderSummary(rep) {
   const s = rep.summary || {};
-  $("#headline").textContent = s.headline || "";
-  $("#hyps").innerHTML = (s.hypotheses || []).map((h, i) => `<div class="hyp"><b>${i + 1}. ${esc(h.region)}</b>
-    <span class="muted">(${esc(h.basis)})</span> ${confBar(h.confidence)}<div>${esc((h.candidates || []).slice(0, 14).join(", "))}</div></div>`).join("");
-  $("#evidence").innerHTML = (s.evidence || []).length ? `<h2 style="margin-top:1rem">Evidence</h2><ul>${s.evidence.map((e) =>
-    `<li><span class="badge">${esc(e.detector)}</span> ${esc(e.finding)} <span class="muted">${esc(e.detail || "")}</span></li>`).join("")}</ul>` : "";
+  $("#evidencecard").hidden = !(s.evidence || []).length;
+  $("#evidence").innerHTML = (s.evidence || []).length ? `<ul class="evlist">${s.evidence.map((e) =>
+    `<li><span class="badge">${esc(e.detector)}</span> ${esc(e.finding)} <span class="muted">${esc(e.detail || "")}</span></li>`).join("")}</ul>
+    ${(s.hypotheses || []).length > 1 ? `<details><summary class="small muted">All hypotheses with candidate countries</summary>${s.hypotheses.map((h, i) => `<div class="hyp"><b>${i + 1}. ${esc(h.region)}</b>
+    <span class="muted">(${esc(h.basis)})</span> ${confBar(h.confidence)}<div>${esc((h.candidates || []).slice(0, 14).join(", "))}</div></div>`).join("")}</details>` : ""}` : "";
   renderClaude(rep.claude);
+  renderDash(rep);
 }
 
 function renderSource(src) {
@@ -320,7 +321,7 @@ function renderSource(src) {
   if (!src || !["youtube", "instagram"].includes(src.type)) { card.hidden = true; return; }
   card.hidden = false;
   const ig = src.type === "instagram";
-  $("#srccard h2").textContent = ig ? "◎ Instagram post metadata" : "▶ YouTube video metadata";
+  $("#srccard h2").textContent = ig ? "Instagram post metadata" : "YouTube video metadata";
   $("#srccard .warnnote").innerHTML = `Supplied by ${ig ? "the Instagram poster" : "YouTube"}. This is <b>not</b> derived from the analysis — it can be wrong or misleading about where the media was recorded.`;
   const media = ig && src.media ? [src.media.videos ? `${src.media.videos} video(s)` : "", src.media.images ? `${src.media.images} image(s)` : ""].filter(Boolean).join(", ") : null;
   const rows = [[ig ? "Caption" : "Title", ig ? src.caption : src.title], [ig ? "Account" : "Channel", ig && src.uploader ? "@" + src.uploader + (src.uploader_name ? ` (${src.uploader_name})` : "") : src.uploader],
@@ -512,15 +513,15 @@ function gridHtml(gm) {
     <p class="small muted">Searched ${esc((gm.window_start || "").slice(0, 16).replace("T", " "))} → ${esc((gm.window_end || "").slice(0, 16).replace("T", " "))} UTC (${esc(gm.window_reason || "")}) · ${gm.seconds_of_hum} s of hum</p>
     <table><tr><th>Grid</th><th>Verdict</th><th>Best-fitting start</th><th>Off by</th><th>Next-best fits</th></tr>${rows}</table>
     ${v ? `<p class="small muted">Swing check: the hum moves ${num(v.clip_swing_noise_adjusted_hz * 1000, 0)} mHz over the clip; the ${esc(vg.grid_name)} grid's median swing over that length is ${num(v.grid_median_swing_hz * 1000, 0)} mHz (the clip is at its ${num(v.percentile, 0)}th percentile). A weak hint only.</p>` : ""}
-    ${gm.grids.some((g) => g.overlay && ["match", "possible"].includes(g.verdict)) ? '<canvas id="gridcanvas" width="1000" height="200"></canvas><p class="small muted"><span style="color:#ff6b9a">━</span> this recording &nbsp; <span style="color:#9aa5b5">━</span> grid log at the best-fitting time</p>' : ""}
+    ${gm.grids.some((g) => g.overlay && ["match", "possible"].includes(g.verdict)) ? '<canvas id="gridcanvas" width="1000" height="200"></canvas><p class="small muted"><span style="color:var(--enf)">━</span> this recording &nbsp; <span style="color:var(--muted)">━</span> grid log at the best-fitting time</p>' : ""}
     ${(gm.not_covered || []).length ? `<p class="small muted">Not covered (no free second-by-second log): ${esc(gm.not_covered.join(", "))}. Upload a reference CSV below for those.</p>` : ""}`;
 }
 function drawGridOverlay(gm) {
   const cv = $("#gridcanvas"); if (!cv || !gm || !gm.grids) return;
   const g = gm.grids.find((x) => x.overlay && ["match", "possible"].includes(x.verdict)); if (!g) return;
   const o = g.overlay, all = o.clip.concat(o.reference), rg = [Math.min(...all), Math.max(...all)];
-  drawLine(cv, o.t, o.reference, { color: "#9aa5b5", width: 4, range: rg });
-  drawLine(cv, o.t, o.clip, { color: "#ff6b9a", width: 1.6, range: rg, keep: true });
+  drawLine(cv, o.t, o.reference, { color: cssVar("--muted"), width: 4, range: rg });
+  drawLine(cv, o.t, o.clip, { color: cssVar("--enf"), width: 1.6, range: rg, keep: true });
 }
 
 function drawLine(cv, xs, ys, o = {}) {
@@ -529,9 +530,9 @@ function drawLine(cv, xs, ys, o = {}) {
   const x0 = xs[0], x1 = xs[xs.length - 1]; let [y0, y1] = o.range || [Math.min(...ys), Math.max(...ys)];
   if (y1 - y0 < 1e-3) { y0 -= 0.01; y1 += 0.01; }
   const X = (x) => p + ((x - x0) / (x1 - x0 || 1)) * (W - 2 * p), Y = (y) => H - p / 1.5 - ((y - y0) / (y1 - y0)) * (H - 1.5 * p);
-  ctx.strokeStyle = "#2a3242"; ctx.fillStyle = "#8a94a8"; ctx.font = "11px sans-serif"; ctx.lineWidth = 1;
+  ctx.strokeStyle = cssVar("--line"); ctx.fillStyle = cssVar("--muted"); ctx.font = "11px sans-serif"; ctx.lineWidth = 1;
   if (!o.keep) for (let i = 0; i <= 4; i++) { const yy = y0 + (i / 4) * (y1 - y0); ctx.beginPath(); ctx.moveTo(p, Y(yy)); ctx.lineTo(W - p, Y(yy)); ctx.stroke(); ctx.fillText(yy.toFixed(3), 0, Y(yy) + 3); }
-  ctx.strokeStyle = o.color || "#5fb4ff"; ctx.lineWidth = o.width || 1.6; ctx.beginPath();
+  ctx.strokeStyle = o.color || cssVar("--acc2"); ctx.lineWidth = o.width || 1.6; ctx.beginPath();
   xs.forEach((x, i) => (i ? ctx.lineTo(X(x), Y(ys[i])) : ctx.moveTo(X(x), Y(ys[i])))); ctx.stroke();
   if (!o.keep) { ctx.fillText(`${x0.toFixed(0)} s`, p, H - 4); ctx.fillText(`${x1.toFixed(0)} s`, W - p - 30, H - 4); }
 }
@@ -940,5 +941,292 @@ function renderSpeech(s) {
     }
   });
 }
+
+// ---------------------------------------------------------------- results dashboard (verdict, grid lock-in, live timeline)
+const DCOL = { enf: "--enf", bird: "--bird", speech: "--speech", air: "--air", tone: "--tone", grid: "--acc" };
+const cssVar = (v) => getComputedStyle(document.body).getPropertyValue(v).trim();
+let MOTION = (() => { const v = localStorage.getItem("osint.motion"); return v === null ? !matchMedia("(prefers-reduced-motion: reduce)").matches : v === "1"; })();
+function setMotion(on) {
+  MOTION = on; localStorage.setItem("osint.motion", on ? "1" : "0");
+  document.body.classList.toggle("nomotion", !on);
+  $("#motionbtn").textContent = `Motion: ${on ? "on" : "off"}`; $("#motionbtn").setAttribute("aria-pressed", on);
+  if (!on) { LOCK.p = 1; drawLock(); drawScope(); }
+}
+$("#motionbtn").addEventListener("click", () => setMotion(!MOTION));
+setMotion(MOTION);
+
+const DPR = Math.min(2, window.devicePixelRatio || 1);
+function fitCanvas(cv) { const w = Math.round(cv.clientWidth * DPR), h = Math.round(cv.clientHeight * DPR); if (w && (cv.width !== w || cv.height !== h)) { cv.width = w; cv.height = h; } }
+window.addEventListener("resize", () => { drawLock(); drawScope(); });
+const gridMatch = (rep) => ((rep.detectors || {}).enf || {}).grid_match;
+const bestGrid = (gm) => gm && gm.grids && gm.grids.find((g) => g.overlay && ["match", "possible"].includes(g.verdict));
+
+function renderDash(rep) {
+  const s = rep.summary || {}, hyps = s.hypotheses || [], top = hyps[0] || {}, d = rep.detectors || {};
+  const audio = !!(rep.input || {}).playback;
+  ["#lockpanel", "#livepanel", "#radarpanel", "#coverpanel"].forEach((id) => { $(id).hidden = !audio; });
+  // verdict
+  const conf = Math.max(0, Math.min(1, +top.confidence || 0));
+  $("#vregion").textContent = top.region || (audio ? "No location yet" : "Images only");
+  $("#vcands").textContent = (top.candidates || []).slice(0, 8).join(", ");
+  $("#gaugepct").textContent = hyps.length ? Math.round(conf * 100) + "%" : "–";
+  const gt = top.time_utc ? `${String(top.time_utc).slice(0, 19).replace("T", " ")} UTC${top.time_local ? " · " + String(top.time_local).slice(11, 16) + " local" : ""}` : "";
+  $("#vtime").hidden = !gt; $("#vtime").textContent = "Recording started " + gt;
+  $("#headline").textContent = s.headline || "";
+  const colors = ["linear-gradient(90deg,var(--enf),var(--warn))", "var(--bird)", "var(--speech)", "var(--air)", "var(--muted)"];
+  $("#hyps").innerHTML = hyps.slice(0, 4).map((h, i) => `<div class="hbar"><div class="lab"><span>${esc(h.region)} <span class="muted">· ${esc(h.basis || "")}</span></span><span class="v">${Math.round((+h.confidence || 0) * 100)}%</span></div>
+    <div class="track"><div class="fill" data-w="${Math.round((+h.confidence || 0) * 100)}%" style="background:${colors[i] || colors[4]}"></div></div></div>`).join("");
+  const grow = () => { $("#gaugearc").setAttribute("stroke-dasharray", `${(282.7 * conf).toFixed(1)} 400`); $$("#hyps .fill").forEach((f) => { f.style.width = f.dataset.w; }); };
+  $("#gaugearc").setAttribute("stroke-dasharray", "0 400");
+  if (MOTION) requestAnimationFrame(() => requestAnimationFrame(grow)); else grow();
+  if (!audio) return;
+  renderLock(gridMatch(rep));
+  renderLanes(rep); renderRadar(rep); renderFound(rep); renderCover(gridMatch(rep), d.enf);
+}
+
+// grid-log lock-in: the recording's hum trace sweeps over the grid log at the best time and settles where they agree
+const LOCK = { g: null, p: 1, t0: 0, raf: null };
+function renderLock(gm) {
+  const g = bestGrid(gm), chip = $("#lockchip");
+  LOCK.g = g; cancelAnimationFrame(LOCK.raf);
+  $("#lockcanvas").hidden = !g; $("#lockreplay").hidden = !g; $("#lockread").textContent = "";
+  if (!gm) { chip.className = "vchip muted"; chip.textContent = "Not searched"; $("#locknote").textContent = "Search the grid logs from the ENF card below."; return; }
+  if (!g) {
+    const v = (gm.grids || [])[0], [cls, lab] = v ? (VERDICT[v.verdict] || ["muted", v.verdict]) : ["muted", gm.status || "–"];
+    chip.className = "vchip " + cls; chip.textContent = lab;
+    $("#locknote").textContent = (gm.headline || gm.message || "") + " The animated match appears when a grid log fits. Details and a new search are in the ENF card below.";
+    return;
+  }
+  $("#locknote").textContent = `Grey: the ${g.grid_name} grid's frequency log. Bright: the hum in this recording. It sweeps across the log and settles where the two agree.`;
+  replayLock();
+}
+function replayLock() { LOCK.t0 = performance.now(); LOCK.p = MOTION ? 0 : 1; cancelAnimationFrame(LOCK.raf); stepLock(); }
+$("#lockreplay").addEventListener("click", replayLock);
+function stepLock() {
+  if (MOTION && LOCK.p < 1) LOCK.p = Math.min(1, (performance.now() - LOCK.t0) / 4500);
+  drawLock();
+  if (LOCK.p < 1 && MOTION) LOCK.raf = requestAnimationFrame(stepLock);
+}
+function drawLock() {
+  const g = LOCK.g, cv = $("#lockcanvas"); if (!g || cv.hidden) return;
+  fitCanvas(cv);
+  const o = g.overlay, n = o.t.length, ctx = cv.getContext("2d"), W = cv.width, H = cv.height, pad = 18 * DPR;
+  const e = 1 - Math.pow(1 - LOCK.p, 3), shift = Math.round(Math.sin(LOCK.p * 15) * (1 - e) * n * 0.45);
+  const all = o.clip.concat(o.reference); let lo = Math.min(...all), hi = Math.max(...all); if (hi - lo < 1e-4) { lo -= 0.005; hi += 0.005; }
+  const X = (i) => pad + (i / (n - 1)) * (W - 2 * pad), Y = (v) => H - pad - ((v - lo) / (hi - lo)) * (H - 2 * pad);
+  ctx.clearRect(0, 0, W, H);
+  ctx.strokeStyle = cssVar("--line"); ctx.setLineDash([4, 6]); ctx.lineWidth = 1;
+  for (let k = 1; k < 4; k++) { ctx.beginPath(); ctx.moveTo(pad, pad + k * (H - 2 * pad) / 4); ctx.lineTo(W - pad, pad + k * (H - 2 * pad) / 4); ctx.stroke(); }
+  ctx.setLineDash([]);
+  const line = (ys, off, style, w, glow) => {
+    ctx.strokeStyle = style; ctx.lineWidth = w * DPR; ctx.shadowColor = glow || "transparent"; ctx.shadowBlur = glow ? 14 : 0; ctx.beginPath();
+    let started = false;
+    ys.forEach((v, i) => { const j = i + off; if (j < 0 || j >= n || v == null) return; started ? ctx.lineTo(X(j), Y(v)) : ctx.moveTo(X(j), Y(v)); started = true; });
+    ctx.stroke(); ctx.shadowBlur = 0;
+  };
+  line(o.reference, 0, cssVar("--muted"), 2.5);
+  const grad = ctx.createLinearGradient(0, 0, W, 0); grad.addColorStop(0, cssVar("--enf")); grad.addColorStop(1, cssVar("--tone"));
+  line(o.clip, shift, grad, 3.2, cssVar("--enf"));
+  const b = g.best || {}, locked = LOCK.p >= 1, chip = $("#lockchip");
+  const [cls, lab] = VERDICT[g.verdict] || ["muted", g.verdict];
+  chip.className = "vchip " + (locked ? "lock" : "muted");
+  chip.textContent = locked ? `${lab} · ${g.grid_name} · ${String(b.start_utc || "").slice(11, 19)} UTC` : "Searching the log…";
+  const sec = o.t.length > 1 ? (o.t[1] - o.t[0]) * shift : 0;
+  $("#lockread").innerHTML = locked ? `fit <b>${esc(b.rmse_mhz)}</b> mHz · ${num(g.uniqueness, 1)}× closer than any other time` : `offset ${sec >= 0 ? "+" : ""}${sec.toFixed(0)} s`;
+}
+
+// live scope (Web Audio analyser on the player) and detector lanes
+let ACTX = null, ANALYSER = null, SCOPEBUF = null, SCOPERAF = null;
+function ensureAnalyser() {
+  if (ANALYSER || !window.AudioContext) return;
+  try {
+    ACTX = new AudioContext(); const src = ACTX.createMediaElementSource(player);
+    ANALYSER = ACTX.createAnalyser(); ANALYSER.fftSize = 2048; SCOPEBUF = new Uint8Array(ANALYSER.fftSize);
+    src.connect(ANALYSER); ANALYSER.connect(ACTX.destination);
+  } catch (e) { ANALYSER = null; }
+}
+function drawScope() {
+  const cv = $("#scope"); fitCanvas(cv); const ctx = cv.getContext("2d"), W = cv.width, H = cv.height;
+  ctx.clearRect(0, 0, W, H);
+  const grad = ctx.createLinearGradient(0, 0, W, 0);
+  grad.addColorStop(0, cssVar("--speech")); grad.addColorStop(.5, cssVar("--acc")); grad.addColorStop(1, cssVar("--enf"));
+  ctx.strokeStyle = grad; ctx.lineWidth = 2.5 * DPR;
+  const live = ANALYSER && !player.paused && MOTION;
+  ctx.shadowColor = cssVar("--acc"); ctx.shadowBlur = live ? 16 : 0; ctx.beginPath();
+  if (live) {
+    ANALYSER.getByteTimeDomainData(SCOPEBUF);
+    for (let x = 0; x < W; x += 2) { const v = SCOPEBUF[Math.min(SCOPEBUF.length - 1, Math.floor(x / W * SCOPEBUF.length))] / 128 - 1; const y = H / 2 + v * H * 0.9; x ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
+  } else { ctx.moveTo(0, H / 2); ctx.lineTo(W, H / 2); }
+  ctx.stroke(); ctx.shadowBlur = 0;
+  if (!live) { ctx.fillStyle = cssVar("--muted"); ctx.font = `${13 * DPR}px Inter, sans-serif`; ctx.fillText(MOTION ? "Press play to see the live waveform" : "Motion is off (the player still works)", 14 * DPR, 22 * DPR); }
+}
+function scopeLoop() { drawScope(); updateLaneHead(); SCOPERAF = player.paused ? null : requestAnimationFrame(scopeLoop); }
+player.addEventListener("play", () => { ensureAnalyser(); if (ACTX && ACTX.state === "suspended") ACTX.resume(); $("#liveplay").textContent = "❚❚"; $("#liveplay").setAttribute("aria-label", "Pause"); if (!SCOPERAF) scopeLoop(); });
+player.addEventListener("pause", () => { $("#liveplay").textContent = "▶"; $("#liveplay").setAttribute("aria-label", "Play"); drawScope(); updateLaneHead(); });
+["timeupdate", "seeked"].forEach((ev) => player.addEventListener(ev, updateLaneHead));
+$("#liveplay").addEventListener("click", () => { if (!player.src) return; player.paused ? player.play().catch(() => {}) : player.pause(); });
+
+let LANEDUR = 0;
+function renderLanes(rep) {
+  const d = rep.detectors || {}, dur = LANEDUR = +(rep.input || {}).duration_s || 0;
+  const pct = (t) => `${Math.max(0, Math.min(100, (+t / (dur || 1)) * 100)).toFixed(2)}%`;
+  const wid = (a, b) => `max(6px, ${Math.max(0, Math.min(100, ((+b - +a) / (dur || 1)) * 100)).toFixed(2)}%)`;
+  const seg = (a, b, label, title) => `<button class="seg" style="left:${pct(a)};width:${wid(a, b)}" data-t="${+a || 0}" title="${esc(title || label)}">${esc(label)}</button>`;
+  const enf = d.enf || {}, tr = enf.track || {}, bio = d.bioacoustics || {}, sp = d.speech || {}, ac = d.aircraft || {}, to = d.tones || {};
+  const lanes = [
+    ["enf", "ENF hum", enf.status === "ok" && enf.nominal_frequency ? [seg((tr.times || [0])[0] || 0, (tr.times || []).slice(-1)[0] || dur, `${enf.nominal_frequency} Hz hum`, enf.interpretation)] : [], enf.status],
+    ["bird", "Birds", ((bio.birdnet || {}).detections || []).map((x) => seg(x.start, x.end, `${x.common_name} ${num(x.confidence)}`)), bio.status],
+    ["speech", "Speech", (sp.segments || []).map((x) => seg(x.start, x.end, x.text, `${fmtT(x.start)} ${x.text}`)), sp.status],
+    ["air", "Aircraft", (ac.events || []).map((x) => seg(x.start, x.end, `pass${x.est_speed_kts ? " ~" + num(x.est_speed_kts, 0) + " kt" : ""}`)), ac.status],
+    ["tone", "Tones", (to.phone_tones || []).map((x) => seg(x.start, x.end, x.best || "tone")).concat((to.sirens || []).map((x) => seg(x.start, x.end, `siren ${x.type || ""}`))), to.status],
+  ];
+  $("#legend").innerHTML = lanes.map(([k, name]) => `<span style="--c:var(${DCOL[k]})"><i></i>${name}</span>`).join("");
+  $("#lanes").innerHTML = lanes.map(([k, name, segs, st]) => `<div class="lane" style="--c:var(${DCOL[k]})"><span class="ln"><i></i>${name}</span><div class="lt">${segs.join("") ||
+    `<span class="none">${st ? (st === "ok" ? "nothing found" : esc(st)) : "not run"}</span>`}</div></div>`).join("") + '<span class="lanehead" id="lanehead"></span>';
+  $$("#lanes .seg").forEach((b) => b.addEventListener("click", () => seek(+b.dataset.t, true)));
+  $("#lanes").onclick = (e) => {
+    if (e.target.closest(".seg") || e.target.closest(".ln")) return;
+    const lt = $("#lanes .lt"); if (!lt || !dur) return;
+    const r = lt.getBoundingClientRect(); const f = (e.clientX - r.left) / r.width; if (f >= 0 && f <= 1) seek(f * dur, false);
+  };
+  drawScope(); updateLaneHead();
+}
+function updateLaneHead() {
+  const h = $("#lanehead"); if (!h || !LANEDUR) return;
+  const f = Math.max(0, Math.min(1, player.currentTime / LANEDUR));
+  h.style.left = `calc(130px + (100% - 130px) * ${f.toFixed(4)})`;
+  $("#liveclock").textContent = `${fmtT(player.currentTime)} / ${fmtT(LANEDUR)}`;
+}
+
+function strengths(rep) {
+  const d = rep.detectors || {}, enf = d.enf || {}, gm = enf.grid_match, bio = d.bioacoustics || {}, sp = d.speech || {}, ac = d.aircraft || {}, to = d.tones || {};
+  const gv = { match: 1, possible: 0.6, ambiguous: 0.25, too_short: 0.2 };
+  const gbest = gm && gm.grids ? Math.max(0, ...gm.grids.map((g) => gv[g.verdict] || 0)) : 0;
+  const maxc = (a, k = "confidence") => Math.max(0, ...(a || []).map((x) => +x[k] || 0));
+  return [
+    ["ENF hum", enf.status === "ok" ? +enf.confidence || 0 : 0], ["Grid log", gbest],
+    ["Birds", maxc((bio.birdnet || {}).species, "max_confidence") || ((bio.fallback || {}).likely_birdsong ? 0.2 : 0)],
+    ["Speech", (sp.segments || []).length ? +sp.language_probability || 0.5 : 0],
+    ["Aircraft", maxc(ac.events)], ["Tones", Math.max(maxc(to.phone_tones), maxc(to.sirens))],
+  ];
+}
+function renderRadar(rep) {
+  const v = strengths(rep), pt = (k, r) => { const a = -Math.PI / 2 + k * Math.PI / 3; return [150 + Math.cos(a) * r, 132 + Math.sin(a) * r]; };
+  const poly = (f) => v.map((_, k) => pt(k, f(k)).map((x) => x.toFixed(1)).join(",")).join(" ");
+  $("#radar").innerHTML = [35, 70, 105].map((r) => `<polygon class="ring" points="${poly(() => r)}"/>`).join("") +
+    `<polygon class="shape" id="radarshape" points="${poly(() => 2)}"/>` +
+    v.map(([label, val], k) => { const [x, y] = pt(k, 122); return `<text x="${x.toFixed(0)}" y="${(y + 4).toFixed(0)}" text-anchor="middle">${esc(label)} ${num(val, 1)}</text>`; }).join("");
+  const full = poly((k) => 105 * Math.max(0.03, Math.min(1, v[k][1])));
+  const go = () => $("#radarshape").setAttribute("points", full);
+  if (MOTION) requestAnimationFrame(() => requestAnimationFrame(go)); else go();
+}
+function renderFound(rep) {
+  const d = rep.detectors || {};
+  const rows = [["enf", "ENF mains hum", d.enf, "#enfcard"], ["bird", "Birds & wildlife", d.bioacoustics, "#biocard"], ["speech", "Speech", d.speech, "#speechcard"],
+    ["air", "Aircraft & ADS-B", d.aircraft, "#aircard"], ["tone", "Sirens & phone tones", d.tones, "#tonecard"]];
+  const v = strengths(rep), hit = { enf: v[0][1] > 0.3, bird: v[2][1] > 0.25, speech: v[3][1] > 0, air: v[4][1] > 0, tone: v[5][1] > 0 };
+  $("#foundlist").innerHTML = rows.map(([k, name, x, card]) => `<div class="found ${x && hit[k] ? "hit" : "miss"}" style="--c:var(${DCOL[k]})" data-card="${card}" tabindex="0" role="button">
+    <i></i><div><b>${name}</b><span>${esc(!x ? "Not run" : x.status !== "ok" ? `${x.status}${x.reason ? ": " + x.reason : x.error ? ": " + x.error : ""}` : x.interpretation || "Done")}</span></div></div>`).join("");
+  $$("#foundlist .found").forEach((el) => {
+    const go = () => { setRTab("audio"); const c = $(el.dataset.card); c.scrollIntoView({ behavior: MOTION ? "smooth" : "auto", block: "start" }); c.classList.remove("flash"); void c.offsetWidth; c.classList.add("flash"); };
+    el.addEventListener("click", go); el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(); } });
+  });
+}
+function renderCover(gm, enf) {
+  const items = [];
+  if (enf && enf.nominal_frequency === 60) items.push(["no", "60 Hz grids", "Grid-log matching covers 50 Hz grids only (GB, Nordic)"]);
+  ((gm || {}).grids || []).forEach((g) => {
+    const [, lab] = VERDICT[g.verdict] || ["", g.verdict];
+    items.push([["match", "possible"].includes(g.verdict) ? "match" : ["ambiguous", "too_short", "too_noisy"].includes(g.verdict) ? "warn" : "no", g.grid_name, lab]);
+  });
+  ((gm || {}).not_covered || []).forEach((n) => items.push(["", n, "No public log"]));
+  $("#coverlist").innerHTML = items.length ? items.map(([c, n, s]) => `<div class="cover ${c}"><i></i><b>${esc(n)}</b><small>${esc(s)}</small></div>`).join("")
+    : '<p class="small muted">No grid-log search for this run.</p>';
+}
+
+// ---------------------------------------------------------------- frame review: between Analyze and the results page
+let RV_SEL = new Set();
+const RV_MAX = 6;
+function needsReview(rep) { const v = rep.visuals || {}; return (v.images || []).length > 0 && !v.analysis; }
+function showReview(rep) {
+  REPORT = rep;
+  $("#home").hidden = true; $("#results").hidden = true; $("#review").hidden = false;
+  $$(".run").forEach((r) => r.classList.toggle("active", r.dataset.id === RUN));
+  const imgs = (rep.visuals || {}).images || [];
+  const step = imgs.length <= RV_MAX ? 1 : (imgs.length - 1) / (RV_MAX - 1);
+  RV_SEL = new Set(imgs.length <= RV_MAX ? imgs.map((x) => x.id) : [...Array(RV_MAX)].map((_, i) => imgs[Math.round(i * step)].id));
+  const audio = !!(rep.input || {}).playback, head = (rep.summary || {}).headline;
+  $("#rvsub").textContent = audio ? `Audio analysis is done${head ? ": " + head.replace(/[.\s]*$/, ".") : "."} Now pick the frames to geolocate from what they show.`
+    : "Pick the images to geolocate from what they show.";
+  $("#review .stepper li:first-child").textContent = audio ? "Audio analysed" : "Images uploaded";
+  $("#rvstatus").textContent = ""; $("#rvprogress").hidden = true; $("#rvnote").value = "";
+  $("#rvskip").disabled = false;
+  drawReview();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+function drawReview() {
+  const imgs = (REPORT.visuals || {}).images || [], audio = !!(REPORT.input || {}).playback;
+  RV_SEL = new Set([...RV_SEL].filter((id) => imgs.some((x) => x.id === id)));
+  $("#rvgallery").innerHTML = imgs.length ? imgs.map((x) => `<figure class="rvframe ${RV_SEL.has(x.id) ? "sel" : ""}" data-id="${esc(x.id)}">
+      <button class="pick" aria-pressed="${RV_SEL.has(x.id)}" aria-label="Select ${esc(x.id)}"><img src="${visImg(x.file)}" alt="${esc(x.original_name || x.id)}" loading="lazy"><span class="tick">${RV_SEL.has(x.id) ? "✓" : ""}</span></button>
+      <figcaption class="cap"><b>${esc(x.id)}</b>${x.t != null && audio ? `<span class="t">${fmtT(x.t)}</span>` : ""}
+        ${(x.exif || {}).gps ? '<span class="badge ok">GPS</span>' : ""}<a class="open" href="${visImg(x.file)}" target="_blank" rel="noopener">Full size</a></figcaption>
+      <button class="rm" title="Remove this image" aria-label="Remove ${esc(x.id)}">✕</button></figure>`).join("")
+    : '<p class="muted">No frames could be grabbed. Add screengrabs, or skip to the results.</p>';
+  $$("#rvgallery .rvframe").forEach((f) => {
+    $(".pick", f).addEventListener("click", () => {
+      const id = f.dataset.id;
+      if (RV_SEL.has(id)) RV_SEL.delete(id);
+      else if (RV_SEL.size >= RV_MAX) { $("#rvstatus").className = "small err"; $("#rvstatus").textContent = `Up to ${RV_MAX} frames per analysis. Unselect one first.`; return; }
+      else RV_SEL.add(id);
+      $("#rvstatus").textContent = ""; drawReview();
+    });
+    $(".rm", f).addEventListener("click", async () => {
+      try { const r = await api(runUrl("/visuals/" + encodeURIComponent(f.dataset.id)), { method: "DELETE" }); REPORT.visuals = r.visuals; if (r.summary) REPORT.summary = r.summary; drawReview(); }
+      catch (e) { $("#rvstatus").className = "small err"; $("#rvstatus").textContent = e.message; }
+    });
+  });
+  const claude = !CAPS || !CAPS.claude || CAPS.claude.ready;
+  $("#rvcount").textContent = `${RV_SEL.size} of ${imgs.length} selected · up to ${RV_MAX}`;
+  $("#rvsummary").innerHTML = [
+    ["Frames", RV_SEL.size ? `${RV_SEL.size} selected` : "None selected", "--acc"],
+    ["Steps", "OCR reads the signs, then Claude vision reads the clues and proposes a region", "--speech"],
+    ["Time", "Usually 20–60 seconds", "--bird"],
+  ].map(([k, v, c]) => `<li style="--dc:var(${c})"><span><span class="k">${k}</span>${esc(v)}</span></li>`).join("") +
+    (claude ? "" : '<li style="--dc:var(--bad)"><span><span class="k">Claude</span>Not available: install the claude CLI or set ANTHROPIC_API_KEY. You can still go to the results.</span></li>');
+  $("#rvgo").disabled = !RV_SEL.size || !claude;
+  $("#rvgo").textContent = RV_SEL.size ? `Analyse ${RV_SEL.size} frame${RV_SEL.size > 1 ? "s" : ""}` : "Select frames to analyse";
+}
+$("#rvall").addEventListener("click", () => { const imgs = (REPORT.visuals || {}).images || []; RV_SEL = new Set(imgs.slice(0, RV_MAX).map((x) => x.id)); drawReview(); });
+$("#rvnone").addEventListener("click", () => { RV_SEL = new Set(); drawReview(); });
+$("#rvup").addEventListener("change", async (e) => {
+  const fs = [...e.target.files]; if (!fs.length) return;
+  const fd = new FormData(); fs.forEach((f) => fd.append("files", f));
+  $("#rvstatus").className = "small muted"; $("#rvstatus").textContent = `Uploading ${fs.length} image(s)…`;
+  try {
+    const before = new Set(((REPORT.visuals || {}).images || []).map((x) => x.id));
+    const r = await api(runUrl("/visuals/upload"), { method: "POST", body: fd }); REPORT.visuals = r.visuals; if (r.summary) REPORT.summary = r.summary;
+    r.visuals.images.filter((x) => !before.has(x.id)).forEach((x) => { if (RV_SEL.size < RV_MAX) RV_SEL.add(x.id); });
+    $("#rvstatus").textContent = ""; drawReview();
+  } catch (err) { $("#rvstatus").className = "small err"; $("#rvstatus").textContent = err.message; }
+  e.target.value = "";
+});
+function finishToResults(tab) { RTAB = tab; render(REPORT); }
+$("#rvskip").addEventListener("click", () => finishToResults((REPORT.input || {}).playback ? "audio" : "visuals"));
+$("#rvgo").addEventListener("click", async () => {
+  const go = $("#rvgo"); go.disabled = true; $("#rvskip").disabled = true;
+  $("#rvstatus").className = "small muted"; $("#rvstatus").textContent = "Reading signs (OCR) and asking Claude… usually 20–60 s"; $("#rvprogress").hidden = false;
+  try {
+    const r = await api(runUrl("/visuals/analyze"), { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ids: [...RV_SEL], note: $("#rvnote").value }) });
+    REPORT.visuals = r.visuals; if (r.summary) REPORT.summary = r.summary;
+    if (r.result && r.result.status !== "ok") throw new Error(r.result.error || r.result.reason || r.result.status);
+    $("#rvprogress").hidden = true; $("#rvskip").disabled = false;
+    finishToResults("visuals");
+  } catch (e) {
+    $("#rvprogress").hidden = true; $("#rvskip").disabled = false; go.disabled = false;
+    $("#rvstatus").className = "small err"; $("#rvstatus").textContent = "Visual analysis failed: " + e.message;
+  }
+});
 
 loadCaps(); loadRuns(); updateSummary();

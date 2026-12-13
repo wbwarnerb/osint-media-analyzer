@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>osint-analyzier · audio &amp; image geolocation workstation</title>
-<link rel="stylesheet" href="/static/style.css?v=3">
+<link rel="stylesheet" href="/static/style.css?v=8">
 </head>
 <body>
 <header>
@@ -149,41 +149,130 @@
     </div>
   </section>
 
+  <section id="review" hidden>
+    <ol class="stepper" aria-label="Progress">
+      <li class="done">Analyze</li><li class="now" aria-current="step">Choose frames</li><li>Results</li>
+    </ol>
+    <div class="home-head">
+      <h1>Choose frames for visual analysis</h1>
+      <p class="muted" id="rvsub"></p>
+    </div>
+    <div class="home-grid">
+      <div class="home-main">
+        <div class="rvbar">
+          <span id="rvcount" class="mono"></span>
+          <span class="spacer"></span>
+          <button id="rvall" class="btn tiny">Select up to 6</button><button id="rvnone" class="btn tiny">Clear</button>
+          <label class="btn tiny">＋ Add screengrabs<input type="file" id="rvup" multiple hidden accept="image/*"></label>
+        </div>
+        <div id="rvgallery" class="rvgallery"></div>
+        <p class="small muted">Click a frame to select it. Claude looks at up to 6 frames per analysis, so pick the ones with the clearest signs, shopfronts, plates or landmarks. People in images are never identified.</p>
+        <label class="field">Note for the analysis (optional)
+          <textarea id="rvnote" rows="2" placeholder="e.g. filmed in summer, probably the US"></textarea></label>
+      </div>
+      <aside class="runpanel panel">
+        <h2>Visual analysis</h2>
+        <ul class="summary" id="rvsummary"></ul>
+        <button id="rvgo" class="primary big">Analyse selected frames</button>
+        <span id="rvstatus" class="small muted"></span>
+        <div id="rvprogress" class="progress" hidden><div class="bar"><i></i></div></div>
+        <button id="rvskip" class="btn">Skip to results</button>
+        <p class="small muted">Sends the selected frames, their OCR text and EXIF data to Claude. You can rerun it, or search OpenStreetMap, from the results page's Visuals tab.</p>
+      </aside>
+    </div>
+  </section>
+
   <section id="results" hidden>
     <section class="card player-card">
       <div class="row">
-        <div><b id="runtitle"></b><div class="muted small" id="runmeta"></div></div>
+        <div class="runid"><b id="runtitle"></b><div class="muted small" id="runmeta"></div></div>
         <span class="spacer"></span>
-        <a id="htmlreport" target="_blank" rel="noopener" class="btn" title="Open the shareable report in a new tab">📄 Open report</a>
-        <a id="pdfreport" class="btn" title="Download the report as a PDF">⬇ PDF</a>
-        <a id="htmldl" class="btn" title="Download the report as one self-contained HTML file">⬇ HTML</a>
-        <a id="jsonreport" download class="btn">⬇ JSON</a>
+        <button id="motionbtn" class="btn tiny" aria-pressed="true" title="Turn animations on or off">Motion: on</button>
+        <a id="htmlreport" target="_blank" rel="noopener" class="btn primary" title="Open the shareable report in a new tab">Open report ↗</a>
+        <details class="export">
+          <summary class="btn">Export ▾</summary>
+          <div class="menu">
+            <a id="pdfreport" title="Download the report as a PDF">PDF report</a>
+            <a id="htmldl" title="Download the report as one self-contained HTML file">HTML report (one file)</a>
+            <a id="jsonreport" download>Raw JSON</a>
+          </div>
+        </details>
       </div>
       <audio id="player" controls preload="metadata"></audio>
-      <div class="small muted">Click any <span class="tslink">▶ time</span> below (aircraft passes, bird detections, transcript) to jump there and play.</div>
+      <div class="small muted">Click any <span class="tslink">▶ time</span> or timeline event (aircraft passes, bird detections, transcript) to jump there and play.</div>
     </section>
 
-    <section class="card summary">
-      <h2>Geolocation summary <span class="muted small">(rule-based, offline)</span></h2>
-      <div id="headline" class="headline"></div>
-      <div id="hyps"></div>
+    <div class="dash" id="dash">
+      <section class="dpanel" id="verdictpanel">
+        <div class="dhead"><h2>Where &amp; when</h2><span class="spacer"></span><span class="small muted">rule-based, offline</span></div>
+        <div class="vrow">
+          <svg class="gauge" viewBox="0 0 220 130" role="img" aria-label="Confidence of the top hypothesis">
+            <defs><linearGradient id="gaugegrad" x1="0" x2="1"><stop offset="0" stop-color="#FF7A59"/><stop offset=".55" stop-color="#FFB547"/><stop offset="1" stop-color="#FFD36E"/></linearGradient></defs>
+            <path d="M20 115 A90 90 0 0 1 200 115" fill="none" class="gtrack" stroke-width="16" stroke-linecap="round"/>
+            <path id="gaugearc" d="M20 115 A90 90 0 0 1 200 115" fill="none" stroke="url(#gaugegrad)" stroke-width="16" stroke-linecap="round" stroke-dasharray="0 400"/>
+            <text id="gaugepct" x="110" y="100" text-anchor="middle" class="gnum">–</text>
+            <text x="110" y="122" text-anchor="middle" class="glab">confidence</text>
+          </svg>
+          <div class="vtext">
+            <div id="vregion" class="vregion"></div>
+            <div id="vcands" class="small muted"></div>
+            <div id="vtime" class="vtime" hidden></div>
+          </div>
+        </div>
+        <div id="headline" class="small muted"></div>
+        <div id="hyps"></div>
+      </section>
+
+      <section class="dpanel span2" id="lockpanel">
+        <div class="dhead"><h2>Grid-log match</h2><span id="lockchip" class="vchip muted">Not searched</span><span class="spacer"></span>
+          <span id="lockread" class="mono small"></span><button id="lockreplay" class="btn tiny" hidden>Replay search</button></div>
+        <canvas id="lockcanvas" width="1100" height="230" hidden></canvas>
+        <p id="locknote" class="small muted"></p>
+      </section>
+
+      <section class="dpanel full" id="livepanel">
+        <div class="dhead"><button id="liveplay" class="playbtn" aria-label="Play">▶</button><span id="liveclock" class="mono">0:00</span>
+          <span class="spacer"></span><div id="legend" class="legend"></div></div>
+        <canvas id="scope" width="1200" height="110"></canvas>
+        <div id="lanes" class="lanes"></div>
+      </section>
+
+      <section class="dpanel" id="radarpanel">
+        <div class="dhead"><h2>Signal by detector</h2></div>
+        <svg id="radar" viewBox="-40 0 380 265" role="img" aria-label="How strongly each detector found something"></svg>
+        <p class="small muted">How strongly each detector found something (0 to 1). It shows where the evidence comes from, not which place it points to.</p>
+      </section>
+
+      <section class="dpanel" id="foundpanel">
+        <div class="dhead"><h2>What each detector found</h2></div>
+        <div id="foundlist"></div>
+      </section>
+
+      <section class="dpanel" id="coverpanel">
+        <div class="dhead"><h2>Grid coverage</h2></div>
+        <div id="coverlist"></div>
+      </section>
+    </div>
+
+    <section class="card" id="evidencecard">
+      <h2>Evidence</h2>
       <div id="evidence"></div>
     </section>
 
     <section class="card" id="claudecard">
-      <div class="row"><h2>🧠 Claude synthesis</h2><span class="spacer"></span><button id="claudebtn" class="btn">Run Claude</button></div>
+      <div class="row"><h2><span class="ddot" style="--c:var(--acc)"></span>Claude synthesis</h2><span class="spacer"></span><button id="claudebtn" class="btn">Run Claude</button></div>
       <p class="small muted">Only the structured findings are sent to Claude, never the audio.</p>
       <div id="claudeout"></div>
     </section>
 
     <div class="tabs big rtabs" id="rtabs" role="tablist">
-      <div class="tab active" data-r="audio" role="tab">🔊 Audio</div>
-      <div class="tab" data-r="visuals" role="tab">🖼 Visuals <span id="viscount" class="badge"></span></div>
+      <div class="tab active" data-r="audio" role="tab">Audio details</div>
+      <div class="tab" data-r="visuals" role="tab">Visuals <span id="viscount" class="badge"></span></div>
     </div>
 
     <div id="rtab-visuals" hidden>
       <section class="card" id="viscard">
-        <h2>🖼 Visual geolocation</h2>
+        <h2><span class="ddot" style="--c:var(--speech)"></span>Visual geolocation</h2>
         <p class="small muted">Plan: <b>1</b> read EXIF GPS/time from originals (screengrabs usually have none) ·
           <b>2</b> OCR the signs (tesseract, offline) · <b>3</b> Claude vision pulls out clues (text, businesses, road-sign conventions,
           plates, architecture, vegetation, driving side) and proposes a region ·
@@ -195,7 +284,7 @@
 
     <div id="rtab-audio">
     <section class="card" id="srccard" hidden>
-      <h2>▶ YouTube video metadata</h2>
+      <h2>Video metadata</h2>
       <p class="small warnnote">Supplied by YouTube. This is <b>not</b> derived from the audio analysis — it can be wrong or misleading about where the audio was recorded.</p>
       <div class="body"></div>
     </section>
@@ -216,16 +305,16 @@
     </section>
 
     <div class="cols">
-      <section class="card" id="enfcard"><h2>⚡ ENF mains hum</h2><div class="body"></div></section>
-      <section class="card" id="aircard"><h2>✈️ Aircraft &amp; ADS-B</h2><div class="body"></div></section>
-      <section class="card" id="tonecard"><h2>🚨 Sirens &amp; phone tones</h2><div class="body"></div></section>
-      <section class="card" id="biocard"><h2>🐦 Bioacoustics &amp; GBIF</h2><div class="body"></div></section>
-      <section class="card" id="speechcard"><h2>🗣️ Speech transcript &amp; clues</h2><div class="body"></div></section>
+      <section class="card" id="enfcard"><h2><span class="ddot" style="--c:var(--enf)"></span>ENF mains hum</h2><div class="body"></div></section>
+      <section class="card" id="aircard"><h2><span class="ddot" style="--c:var(--air)"></span>Aircraft &amp; ADS-B</h2><div class="body"></div></section>
+      <section class="card" id="tonecard"><h2><span class="ddot" style="--c:var(--tone)"></span>Sirens &amp; phone tones</h2><div class="body"></div></section>
+      <section class="card" id="biocard"><h2><span class="ddot" style="--c:var(--bird)"></span>Bioacoustics &amp; GBIF</h2><div class="body"></div></section>
+      <section class="card" id="speechcard"><h2><span class="ddot" style="--c:var(--speech)"></span>Speech transcript &amp; clues</h2><div class="body"></div></section>
     </div>
     </div>
   </section>
 </main>
 </div>
-<script src="/static/app.js?v=3"></script>
+<script src="/static/app.js?v=9"></script>
 </body>
 </html>
