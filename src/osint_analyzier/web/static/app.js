@@ -740,6 +740,7 @@ function setRTab(t) {
   RTAB = t;
   $$("#rtabs .tab").forEach((x) => x.classList.toggle("active", x.dataset.r === t));
   $("#rtab-audio").hidden = t !== "audio"; $("#rtab-visuals").hidden = t !== "visuals";
+  if (t === "audio") requestAnimationFrame(() => drawLock());
 }
 $$("#rtabs .tab").forEach((t) => t.addEventListener("click", () => setRTab(t.dataset.r)));
 const visImg = (f) => runUrl("/visuals/img/" + encodeURIComponent(f));
@@ -965,6 +966,7 @@ function renderDash(rep) {
   const s = rep.summary || {}, hyps = s.hypotheses || [], top = hyps[0] || {}, d = rep.detectors || {};
   const audio = !!(rep.input || {}).playback;
   ["#lockpanel", "#livepanel", "#coverpanel"].forEach((id) => { $(id).hidden = !audio; });
+  renderMap(rep);
   $("#radarpanel").hidden = !audio && !((rep.visuals || {}).images || []).length;
   // verdict
   const conf = Math.max(0, Math.min(1, +top.confidence || 0));
@@ -998,16 +1000,21 @@ function renderLock(gm) {
   const g = bestGrid(gm), chip = $("#lockchip");
   LOCK.g = g; cancelAnimationFrame(LOCK.raf);
   $("#lockcanvas").hidden = !g; $("#lockreplay").hidden = !g; $("#lockread").textContent = "";
-  if (!gm) { chip.className = "vchip muted"; chip.textContent = "Not searched"; $("#locknote").textContent = "Search the grid logs from the ENF card below."; return; }
+  if (!gm) { chip.className = "vchip muted"; chip.textContent = "Not searched"; $("#locknote").textContent = "Search the grid logs from the ENF card above."; return; }
   if (!g) {
     const v = (gm.grids || [])[0], [cls, lab] = v ? (VERDICT[v.verdict] || ["muted", v.verdict]) : ["muted", gm.status || "–"];
     chip.className = "vchip " + cls; chip.textContent = lab;
-    $("#locknote").textContent = (gm.headline || gm.message || "") + " The animated match appears when a grid log fits. Details and a new search are in the ENF card below.";
+    $("#locknote").textContent = (gm.headline || gm.message || "") + " The animated match appears when a grid log fits. Details and a new search are in the ENF card above.";
     return;
   }
   $("#locknote").textContent = `Grey: the ${g.grid_name} grid's frequency log. Bright: the hum in this recording. It sweeps across the log and settles where the two agree.`;
-  replayLock();
+  LOCK.played = false; playLockWhenSeen();
 }
+// the panel sits in the Audio tab, often out of sight: run the sweep when it first comes into view
+const LOCK_IO = window.IntersectionObserver ? new IntersectionObserver((es) => {
+  if (es.some((e) => e.isIntersecting) && LOCK.g && !LOCK.played) { LOCK.played = true; replayLock(); }
+}, { threshold: 0.4 }) : null;
+function playLockWhenSeen() { if (LOCK_IO) { LOCK_IO.unobserve($("#lockcanvas")); LOCK_IO.observe($("#lockcanvas")); } else replayLock(); }
 function replayLock() { LOCK.t0 = performance.now(); LOCK.p = MOTION ? 0 : 1; cancelAnimationFrame(LOCK.raf); stepLock(); }
 $("#lockreplay").addEventListener("click", replayLock);
 function stepLock() {
@@ -1270,6 +1277,157 @@ function renderCover(gm, enf) {
   $("#coverlist").innerHTML = items.length ? items.map(([c, n, s]) => `<div class="cover ${c}"><i></i><b>${esc(n)}</b><small>${esc(s)}</small></div>`).join("")
     : '<p class="small muted">No grid-log search for this run.</p>';
 }
+
+// ---------------------------------------------------------------- "Where the evidence points": offline world map
+// Country borders: Natural Earth 1:110m (public domain), shipped as /static/world.json, so this works offline.
+let WORLD = null;
+function loadWorld() {
+  if (!WORLD) WORLD = fetch("/static/world.json").then((r) => r.json()).then((w) => {
+    const byIso = {}, names = [];
+    w.countries.forEach((c) => { if (c.iso) byIso[c.iso] = c; c.names.forEach((n) => names.push([n.toLowerCase(), c.iso || c.a3])); });
+    return { ...w, byIso, names };
+  });
+  return WORLD;
+}
+const US_STATES = "Alabama,Alaska,Arizona,Arkansas,California,Colorado,Connecticut,Delaware,Florida,Hawaii,Idaho,Illinois,Indiana,Iowa,Kansas,Kentucky,Louisiana,Maine,Maryland,Massachusetts,Michigan,Minnesota,Mississippi,Missouri,Montana,Nebraska,Nevada,New Hampshire,New Jersey,New Mexico,New York,North Carolina,North Dakota,Ohio,Oklahoma,Oregon,Pennsylvania,Rhode Island,South Carolina,South Dakota,Tennessee,Texas,Utah,Vermont,Virginia,Washington,West Virginia,Wisconsin,Wyoming";
+const PLACE_ALIAS = Object.assign(
+  Object.fromEntries(US_STATES.split(",").map((s) => [s.toLowerCase(), "US"])),
+  Object.fromEntries("Alberta,British Columbia,Manitoba,New Brunswick,Newfoundland,Nova Scotia,Ontario,Quebec,Québec,Saskatchewan,Yukon,Nunavut,Northwest Territories".split(",").map((s) => [s.toLowerCase(), "CA"])),
+  Object.fromEntries("New South Wales,Queensland,Tasmania,Western Australia,South Australia,Northern Territory".split(",").map((s) => [s.toLowerCase(), "AU"])),
+  {
+    england: "GB", scotland: "GB", wales: "GB", "northern ireland": "GB", britain: "GB", "great britain": "GB", uk: "GB", "u.k.": "GB",
+    usa: "US", "u.s.": "US", "u.s.a.": "US", america: "US", "united states": "US", "washington, d.c.": "US",
+    tokyo: "JP", osaka: "JP", kyoto: "JP", shibuya: "JP", shinjuku: "JP", seoul: "KR", beijing: "CN", shanghai: "CN", "hong kong": "CN",
+    taipei: "TW", bangkok: "TH", delhi: "IN", "new delhi": "IN", mumbai: "IN", dubai: "AE", istanbul: "TR", moscow: "RU",
+    paris: "FR", london: "GB", manchester: "GB", berlin: "DE", munich: "DE", hamburg: "DE", madrid: "ES", barcelona: "ES", rome: "IT", milan: "IT",
+    amsterdam: "NL", brussels: "BE", vienna: "AT", zurich: "CH", geneva: "CH", stockholm: "SE", oslo: "NO", copenhagen: "DK", helsinki: "FI",
+    dublin: "IE", lisbon: "PT", warsaw: "PL", prague: "CZ", athens: "GR", cairo: "EG", lagos: "NG", nairobi: "KE", johannesburg: "ZA",
+    "cape town": "ZA", sydney: "AU", melbourne: "AU", brisbane: "AU", perth: "AU", auckland: "NZ", toronto: "CA", vancouver: "CA",
+    montreal: "CA", calgary: "CA", "mexico city": "MX", "são paulo": "BR", "sao paulo": "BR", "rio de janeiro": "BR", "buenos aires": "AR",
+    lima: "PE", bogota: "CO", bogotá: "CO", "new york": "US", "new york city": "US", manhattan: "US", brooklyn: "US", bronx: "US",
+    "los angeles": "US", chicago: "US", "san francisco": "US", "santa monica": "US", seattle: "US", miami: "US", "las vegas": "US", boston: "US",
+  });
+// broad areas shade every country in them, lightly
+const PLACE_GROUPS = {
+  europe: { cont: "Europe" }, asia: { cont: "Asia" }, "most of asia": { cont: "Asia" }, africa: { cont: "Africa" }, oceania: { cont: "Oceania" },
+  "south america": { cont: "South America" }, "north america": { sub: "Northern America", iso: ["MX"] }, "middle east": { sub: "Western Asia" },
+  "central america": { sub: "Central America" }, caribbean: { sub: "Caribbean" }, "caribbean (most)": { sub: "Caribbean" },
+  "uk & ireland": { iso: ["GB", "IE"] }, nordic: { iso: ["NO", "SE", "FI", "DK", "IS"] }, scandinavia: { iso: ["NO", "SE", "DK"] },
+  "nordic grid": { iso: ["NO", "SE", "FI", "DK"] }, "great britain grid": { iso: ["GB"] },
+};
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function resolvePlace(raw, W) {
+  const s = String(raw || "").trim(), low = s.toLowerCase();
+  if (/^[A-Z]{2}$/.test(s)) return W.byIso[s] ? { iso: [s], broad: false } : null;
+  const ll = s.match(/^(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+  if (ll) return { pin: { lat: +ll[1], lon: +ll[2] } };
+  const g = PLACE_GROUPS[low];
+  if (g) return { iso: W.countries.filter((c) => c.iso && ((g.cont && c.cont === g.cont) || (g.sub && c.sub === g.sub) || (g.iso || []).includes(c.iso))).map((c) => c.iso), broad: true };
+  // every country name or place alias in the text counts; longer names claim their words first,
+  // so "New Mexico" is the US, not Mexico, and "Norway, Sweden and Finland" is all three
+  const hits = [];
+  const consider = (name, iso) => {
+    if (name.length < 3) return;
+    const m = new RegExp(`(^|[^\\p{L}])(${reEsc(name)})(?=$|[^\\p{L}])`, "u").exec(low);
+    if (m) hits.push([m.index + m[1].length, name.length, iso]);
+  };
+  W.names.forEach(([n, iso]) => consider(n, iso));
+  Object.entries(PLACE_ALIAS).forEach(([n, iso]) => consider(n, iso));
+  const taken = [], isos = new Set();
+  hits.sort((a, b) => b[1] - a[1]).forEach(([at, len, iso]) => {
+    if (taken.some(([a, l]) => at < a + l && a < at + len)) return;
+    taken.push([at, len]); if (W.byIso[iso]) isos.add(iso);
+  });
+  return isos.size ? { iso: [...isos], broad: false } : null;
+}
+// country -> {score, sources}, plus pins with real coordinates
+function locationEvidence(rep, W) {
+  const C = {}, pins = [];
+  const add = (iso, score, src) => {
+    const c = C[iso] || (C[iso] = { score: 0, sources: new Set() });
+    c.score = Math.max(c.score, score); c.sources.add(src);
+  };
+  ((rep.summary || {}).hypotheses || []).forEach((h) => {
+    const conf = +h.confidence || 0, src = String(h.region || "").replace(/\s*\(.*\)$/, "");
+    (h.candidates || []).slice(0, 8).forEach((cand) => {
+      const r = resolvePlace(cand, W); if (!r) return;
+      if (r.pin) pins.push({ ...r.pin, label: `${h.region}: ${cand}`, kind: "coord" });
+      (r.iso || []).forEach((iso) => add(iso, conf * (r.broad ? 0.35 : 1), src));
+    });
+  });
+  const v = rep.visuals || {}, a = v.analysis || {};
+  if (a.status === "ok") {
+    (a.country || []).forEach((c) => { const r = resolvePlace(c.name, W); (r && r.iso || []).forEach((iso) => add(iso, +c.confidence || 0, "Visual clues")); });
+    const pg = a.place_guess || {};
+    if (Number.isFinite(+pg.lat) && Number.isFinite(+pg.lon) && pg.lat !== null && pg.lon !== null && Math.abs(pg.lat) <= 90 && Math.abs(pg.lon) <= 180)
+      pins.push({ lat: +pg.lat, lon: +pg.lon, label: `${pg.description} (${pct(pg.confidence)})`, kind: "place" });
+  }
+  (v.images || []).forEach((x) => { const g = (x.exif || {}).gps; if (g) pins.push({ lat: g.lat, lon: g.lon, label: `Photo GPS in ${x.file}`, kind: "gps" }); });
+  ((v.osm || {}).candidates || []).slice(0, 3).forEach((c) => pins.push({ lat: c.lat, lon: c.lon, label: `Map match: ${c.matched} of ${c.of} businesses`, kind: "osm" }));
+  return { C, pins };
+}
+const MAPV = { fit: true, box: null, world: [0, 0, 360, 142], raf: null };
+async function renderMap(rep) {
+  const svg = $("#worldmap"), list = $("#maplist");
+  let W;
+  try { W = await loadWorld(); } catch (e) { svg.innerHTML = ""; list.innerHTML = `<p class="err small">Map data failed to load: ${esc(e.message)}</p>`; return; }
+  if (rep !== REPORT) return;  // another run was opened while the map loaded
+  const { C, pins } = locationEvidence(rep, W), max = Math.max(0, ...Object.values(C).map((c) => c.score));
+  const px = (lon, lat) => [lon + 180, 84 - lat];
+  svg.innerHTML = `<rect class="sea" x="-400" y="-400" width="1200" height="1000"/>` + W.countries.map((c) => {
+    const e = C[c.iso || c.a3], s = e ? e.score : 0;
+    const tip = e ? `${c.name}: ${Math.round(s * 100)}%, from ${[...e.sources].join(", ")}` : c.name;
+    return `<path d="${c.d}" class="${e ? "hit" : ""}" data-iso="${c.iso}" style="--s:${(0.18 + 0.82 * (max ? s / max : 0)).toFixed(3)}"><title>${esc(tip)}</title></path>`;
+  }).join("") + pins.map((p, i) => {
+    const [x, y] = px(+p.lon, +p.lat);
+    return `<g class="pin ${p.kind}" data-x="${x.toFixed(2)}" data-y="${y.toFixed(2)}" style="--d:${i * 0.15}s"><circle class="pulse" r="5"/><circle r="2.6"/><title>${esc(p.label)}</title></g>`;
+  }).join("");
+  // fit to the strongest countries and every pin
+  const strong = Object.entries(C).filter(([, c]) => c.score >= max * 0.6).map(([iso]) => $(`#worldmap path[data-iso="${iso}"]`)).filter(Boolean);
+  let bx = null;
+  const grow = (x0, y0, x1, y1) => { bx = bx ? [Math.min(bx[0], x0), Math.min(bx[1], y0), Math.max(bx[2], x1), Math.max(bx[3], y1)] : [x0, y0, x1, y1]; };
+  strong.forEach((p) => { const b = p.getBBox(); if (b.width < 120) grow(b.x, b.y, b.x + b.width, b.y + b.height); });  // skip huge (Russia-size) shapes
+  pins.forEach((p) => { const [x, y] = px(+p.lon, +p.lat); grow(x - 2, y - 2, x + 2, y + 2); });
+  if (bx) {
+    let w = Math.max(48, (bx[2] - bx[0]) * 1.5), h = Math.max(19, (bx[3] - bx[1]) * 1.5);
+    if (w / h > 360 / 142) h = w * 142 / 360; else w = h * 360 / 142;
+    if (w >= 300) MAPV.box = null;  // spread across the globe: the world view already shows it
+    else {
+      const x = Math.max(0, Math.min(360 - w, (bx[0] + bx[2]) / 2 - w / 2)), y = Math.max(0, Math.min(142 - h, (bx[1] + bx[3]) / 2 - h / 2));
+      MAPV.box = [x, y, w, h];
+    }
+  } else MAPV.box = null;
+  $("#mapfit").hidden = !MAPV.box;
+  $("#mapempty").hidden = !!(max || pins.length);
+  setMapView(MAPV.fit && MAPV.box ? MAPV.box : MAPV.world, true);
+  const top = Object.entries(C).sort((a, b) => b[1].score - a[1].score).slice(0, 5);
+  list.innerHTML = top.map(([iso, c]) => `<div class="mrow" data-iso="${iso}"><b>${esc((W.byIso[iso] || {}).name || iso)}</b>
+      <span class="mbar"><i style="width:${Math.round(c.score * 100)}%"></i></span><span class="v">${Math.round(c.score * 100)}%</span>
+      <small>${esc([...c.sources].join(" · "))}</small></div>`).join("") +
+    (pins.length ? `<div class="mpins small muted">${pins.slice(0, 3).map((p) => `<span class="pinkey ${p.kind}"></span>${esc(p.label)}`).join("<br>")}</div>` : "");
+  $$("#maplist .mrow").forEach((r) => {
+    const p = $(`#worldmap path[data-iso="${r.dataset.iso}"]`);
+    r.addEventListener("mouseenter", () => p && p.classList.add("hover")); r.addEventListener("mouseleave", () => p && p.classList.remove("hover"));
+  });
+  $("#mapworld").setAttribute("aria-pressed", !(MAPV.fit && MAPV.box)); $("#mapfit").setAttribute("aria-pressed", !!(MAPV.fit && MAPV.box));
+}
+function setMapView(to, instant) {
+  const svg = $("#worldmap"), from = (svg.getAttribute("viewBox") || MAPV.world.join(" ")).split(" ").map(Number);
+  cancelAnimationFrame(MAPV.raf);
+  // pins keep the same on-screen size at any zoom
+  const view = (vb) => { svg.setAttribute("viewBox", vb.map((n) => n.toFixed(2)).join(" "));
+    $$("#worldmap .pin").forEach((g) => g.setAttribute("transform", `translate(${g.dataset.x},${g.dataset.y}) scale(${(vb[2] / 360).toFixed(4)})`)); };
+  if (instant && !MOTION) { view(to); return; }
+  const start = instant ? MAPV.world : from, t0 = performance.now(), dur = MOTION ? 1100 : 0;
+  const step = (now) => {
+    const p = dur ? Math.min(1, (now - t0) / dur) : 1, e = 1 - Math.pow(1 - p, 3);
+    view(start.map((v, i) => v + (to[i] - v) * e));
+    if (p < 1) MAPV.raf = requestAnimationFrame(step);
+  };
+  MAPV.raf = requestAnimationFrame(step);
+}
+$("#mapfit").addEventListener("click", () => { MAPV.fit = true; if (MAPV.box) setMapView(MAPV.box); $("#mapfit").setAttribute("aria-pressed", true); $("#mapworld").setAttribute("aria-pressed", false); });
+$("#mapworld").addEventListener("click", () => { MAPV.fit = false; setMapView(MAPV.world); $("#mapworld").setAttribute("aria-pressed", true); $("#mapfit").setAttribute("aria-pressed", false); });
 
 // ---------------------------------------------------------------- frame review: between Analyze and the results page
 let RV_SEL = new Set();

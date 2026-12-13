@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>osint-analyzier · audio &amp; image geolocation workstation</title>
-<link rel="stylesheet" href="/static/style.css?v=14">
+<link rel="stylesheet" href="/static/style.css?v=16">
 </head>
 <body>
 <header>
@@ -223,11 +223,15 @@
         <div id="hyps"></div>
       </section>
 
-      <section class="dpanel span2" id="lockpanel">
-        <div class="dhead"><h2>Grid-log match</h2><span id="lockchip" class="vchip muted">Not searched</span><span class="spacer"></span>
-          <span id="lockread" class="mono small"></span><button id="lockreplay" class="btn tiny" hidden>Replay search</button></div>
-        <canvas id="lockcanvas" width="1100" height="230" hidden></canvas>
-        <p id="locknote" class="small muted"></p>
+      <section class="dpanel span2" id="mappanel">
+        <div class="dhead"><h2>Where the evidence points</h2><span class="spacer"></span>
+          <span class="layers" role="group" aria-label="Map view"><button type="button" id="mapfit" aria-pressed="true"><i></i>Fit</button><button type="button" id="mapworld" aria-pressed="false"><i></i>World</button></span></div>
+        <div class="mapwrap">
+          <svg id="worldmap" viewBox="0 0 360 142" role="img" aria-label="World map shading the countries the evidence points to"></svg>
+          <p id="mapempty" class="mapempty small muted" hidden>No location evidence yet.</p>
+        </div>
+        <div id="maplist" class="maplist"></div>
+        <p class="small muted">Shading is the strongest score any detector gave a country; broad areas (such as "Europe" from mains hum) shade lightly. Pins mark real coordinates. Borders: Natural Earth, public domain.</p>
       </section>
 
       <section class="dpanel full" id="livepanel">
@@ -309,6 +313,12 @@
 
     <div class="cols">
       <section class="card" id="enfcard"><h2><span class="ddot" style="--c:var(--enf)"></span>ENF mains hum</h2><div class="body"></div></section>
+      <section class="card" id="lockpanel">
+        <div class="dhead"><h2><span class="ddot" style="--c:var(--enf)"></span>Grid-log match</h2><span id="lockchip" class="vchip muted">Not searched</span><span class="spacer"></span>
+          <span id="lockread" class="mono small"></span><button id="lockreplay" class="btn tiny" hidden>Replay search</button></div>
+        <canvas id="lockcanvas" width="1100" height="230" hidden></canvas>
+        <p id="locknote" class="small muted"></p>
+      </section>
       <section class="card" id="aircard"><h2><span class="ddot" style="--c:var(--air)"></span>Aircraft &amp; ADS-B</h2><div class="body"></div></section>
       <section class="card" id="tonecard"><h2><span class="ddot" style="--c:var(--tone)"></span>Sirens &amp; phone tones</h2><div class="body"></div></section>
       <section class="card" id="biocard"><h2><span class="ddot" style="--c:var(--bird)"></span>Bioacoustics &amp; GBIF</h2><div class="body"></div></section>
@@ -318,6 +328,6 @@
   </section>
 </main>
 </div>
-<script src="/static/app.js?v=21"></script>
+<script src="/static/app.js?v=24"></script>
 </body>
 </html>

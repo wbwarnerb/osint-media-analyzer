@@ -235,6 +235,9 @@ Be calibrated: say how specific the evidence really is, and keep chains that exi
 the guess on their own. Prefer clues that only fit few places (local transit/road-sign styles, regional chains,
 area codes, street names).
 
+For "place_guess", give "lat"/"lon" (decimal degrees) only when you can name the place well enough to know roughly
+where it is, such as a landmark, street or town; otherwise leave them null. Never guess coordinates for a whole country.
+
 For "osm_search": give one geocodable area to search in OpenStreetMap (as small as the evidence safely allows,
 e.g. a borough or city, never a whole country) and up to 6 business/landmark names visible in the images that
 are likely tagged in OpenStreetMap, spelled as on the sign. Leave "names" empty if no such names are visible.
@@ -246,7 +249,7 @@ Respond with ONLY a JSON object:
   "season_and_time": "...", "language_and_script": "..."}},
  "country": [{{"name": "...", "confidence": 0.0, "why": "..."}}],
  "region": [{{"name": "...", "confidence": 0.0, "why": "..."}}],
- "place_guess": {{"description": "...", "confidence": 0.0, "why": "..."}},
+ "place_guess": {{"description": "...", "confidence": 0.0, "why": "...", "lat": null, "lon": null}},
  "osm_search": {{"area": "...", "names": ["..."]}},
  "verification_steps": ["..."], "caveats": ["..."]}}
 

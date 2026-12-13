@@ -264,3 +264,16 @@ def test_claude_endpoint_skipped_without_backend(client, short_wav):
         rid = client.post("/api/analyze", files={"file": ("c.wav", fh, "audio/wav")}, data={"detectors": "enf"}).json()["run_id"]
     assert wait_done(client, rid)["status"] == "done"
     assert client.post(f"/api/runs/{rid}/claude").json()["status"] == "skipped"
+
+
+def test_offline_world_map_ships_with_the_app():
+    import json
+    from pathlib import Path
+    static = Path(__file__).resolve().parents[1] / "src" / "osint_analyzier" / "web" / "static"
+    w = json.loads((static / "world.json").read_text())
+    by = {c["iso"]: c for c in w["countries"] if c["iso"]}
+    for iso in ("JP", "US", "NO", "FR", "GB", "AU"):  # NO and FR lack ISO_A2 in Natural Earth: the fallback must fill it
+        assert by[iso]["d"].startswith("M") and len(by[iso]["c"]) == 2
+    assert "Natural Earth" in w["meta"]["source"]
+    html = (static / "index.html").read_text()
+    assert 'id="mappanel"' in html and 'id="lockpanel"' in html
