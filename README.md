@@ -2,9 +2,9 @@
 
 Audio and visual geolocation OSINT toolkit. Drop in a video, an audio file, screengrabs, or a YouTube or Instagram link, and it pulls out clues about where (and sometimes when) it was recorded. It runs as a local web app or from the command line.
 
-![The osint-analyzier web app: an Instagram reel analysed, with the audio player, recent runs, and twelve video frames grabbed for visual geolocation](docs/web-ui.webp)
+![Results dashboard with Codex CLI selected, a 50 Hz mains hum detection and a map of candidate regions](docs/dashboard.jpg)
 
-*The web app after analysing an Instagram reel: recent runs on the left, the audio player with clickable timestamps, and video frames grabbed once per second for the visual geolocation step. Each run can be exported as a self-contained report (Open report / PDF / HTML / JSON). See [samples/](samples/) for example reports.*
+*The dashboard compares electrical hum with places mentioned in a synthetic recording. The 100% score applies to the 50 Hz signal. It does not establish which country the recording came from.*
 
 **Quick start** (after [installing](#install)):
 
@@ -130,6 +130,10 @@ Stop it with **Ctrl+C**. Runs are saved to `./runs/` (set `OSINT_ANALYZIER_RUNS`
 
 ### Using it
 
+![New analysis screen with Claude selected, three media sources, frame sampling options and seven audio detector switches](docs/new-analysis.jpg)
+
+*Choose a source, select the frames to capture and turn individual detectors on or off. The **Analysis backend** menu switches between Claude, OpenAI API and Codex CLI.*
+
 1. **Pick an input** from the three tabs:
    - **⬆ Upload audio / video**: drag and drop or browse (.wav .mp3 .m4a .aac .ogg .opus .flac .mp4 .mov .webm .mkv …).
    - **▶ Video link**: a YouTube link (watch, youtu.be, Shorts, live) or an Instagram post or reel (see [Instagram links](#instagram-links)). Links are strictly validated and rebuilt from the video id, so playlists and other sites are refused.
@@ -139,9 +143,13 @@ Stop it with **Ctrl+C**. Runs are saved to `./runs/` (set `OSINT_ANALYZIER_RUNS`
 4. **Read the results** in two tabs:
    - **🔊 Audio**: an audio player where every ▶ timestamp (aircraft passes, bird detections, transcript lines) jumps there and plays. The spectrogram viewer (full band, ENF zoom, ENF track, aircraft 20–500 Hz, bird band) has scroll-zoom, drag-pan and a time/frequency readout, and clicking it also seeks. Panels cover the geolocation summary, AI synthesis, ENF, aircraft + ADS-B, bioacoustics + GBIF, speech with translation, sirens and phone tones, and the YouTube or Instagram metadata (labelled as poster-supplied, not derived from the analysis).
    - **🖼 Visuals**: add screengrabs or **Grab frames** from the run's video, at chosen times (e.g. `27 28 29`), every N seconds, or on scene changes. **Analyse** reads EXIF, runs OCR, asks the selected model for clues and searches OpenStreetMap for places where the visible businesses sit together, with Street View and Mapillary links to check them. People in images are never identified.
-5. **Share it**: **📄 Open report**, **⬇ PDF**, **⬇ HTML** or **⬇ JSON** (see [Shareable report](#shareable-report)).
+5. **Share it**: **📄 Open report**, **⬇ PDF**, **⬇ HTML** or **⬇ JSON** (see [Shareable report](#shareable-report) and [example reports](samples/)).
 
-The **Recent runs** sidebar lists everything in `runs/`, including runs made with the CLI, with badges for the source (Instagram, YouTube), the ENF result and the number of images. Click one to reopen it, or re-run AI on it.
+![Aircraft spectrogram showing three frequency traces bending downward near the 30-second mark](docs/aircraft-spectrogram.jpg)
+
+*In the **Aircraft 20–500 Hz** view, the three curves drop in pitch as the simulated aircraft passes the microphone. Click a point on the spectrogram to hear that moment.*
+
+The **Past runs** sidebar lists everything in `runs/`, including runs made with the CLI, with badges for the source (Instagram, YouTube), the ENF result and the number of images. Click one to reopen it, or re-run AI on it.
 
 ### Instagram links
 
