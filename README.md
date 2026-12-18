@@ -12,6 +12,8 @@ Audio and visual geolocation OSINT toolkit. Drop in a video, an audio file, scre
 osint-analyzier web            # opens http://127.0.0.1:8765 in your browser
 ```
 
+**Choose Claude, OpenAI API or Codex CLI** in the header. Claude remains the default. See the [backend and detector guide](docs/analysis.md) for installation, offline processing, privacy, evaluation and reference data.
+
 ## What it looks for
 
 | Detector | What it does | Ready out of the box? |
@@ -19,12 +21,14 @@ osint-analyzier web            # opens http://127.0.0.1:8765 in your browser
 | **ENF mains hum** | Welch PSD + harmonic-weighted SNR at 50/100/150/200 Hz vs 60/120/180/240 Hz → grid classification (50 / 60 / inconclusive) with a confidence score, a second-by-second ENF track combined from every strong harmonic, then **which grid and when**: the track is matched against public second-by-second grid logs (Great Britain from NESO, Nordic from Fingrid) to give the grid and the recording's start time, or against any reference CSV you supply | ✅ (network for grid logs) |
 | **Aircraft + open ADS-B** | Removes stationary hum, tracks moving narrowband harmonics in 30–500 Hz, flags downward Doppler sweeps (approach → recede), and estimates closest-approach time, Δf and source speed. Optionally queries **airplanes.live** and **OpenSky** near a candidate lat/lon and ranks nearby aircraft against each pass | ✅ (network needed for ADS-B) |
 | **Bioacoustics** | **BirdNET** species detection (optional extra), a spectral bird-band fallback that always runs, and **GBIF** occurrence-by-country range lookups (cached) to see where the detected species overlap | ✅ fallback + GBIF · BirdNET is optional |
-| **Speech / accent** | Local Whisper transcription (faster-whisper or openai-whisper), detected language + probability, timestamped segments, and heuristic clue extraction (places, currencies, regional slang, phone/address/postcode patterns) | optional extra |
+| **Environmental sounds** | Local YAMNet timeline and optional reference WAV matching | Requires local model or references |
+| **Continuity and context** | Repeated audio, abrupt changes, stream timing, high-rate lighting flicker, candidate sun and weather checks | Some checks need coordinates, dates or observations |
+| **Speech / dialect terms** | Local Whisper transcription (faster-whisper or openai-whisper), detected language + probability, timestamped segments, and heuristic clue extraction (places, currencies, regional slang, phone/address/postcode patterns) | optional extra |
 | **Sirens & phone tones** | Finds steady, pure tones and matches their frequencies and on/off cadence to national telephone tone plans (ITU-T E.180: NANP, UK double-ring, CEPT 425 Hz, French, Russian, Japanese, Chinese, Indian). Tracks the dominant pitch in 300–2500 Hz to classify sirens as hi-lo two-tone (with an interval hint) or wail / yelp / phaser sweeps | ✅ |
-| **Visuals (screengrabs / video frames)** | Web UI *Visuals* tab, or an images-only run from the *Screengrabs* input tab. Adds images by upload or grabs frames from the run's video (at given times, every N s, or on scene changes; YouTube runs download the ≤720p video stream on first use). Then: EXIF GPS/time → OCR (tesseract, if installed) → Claude vision clue extraction (text, businesses, road-sign conventions, plates, architecture, vegetation, driving side → country / region / place guess) → business location (Claude is asked, text only, where in the assumed city the businesses seen together are, with coordinates; runs automatically after the analysis) and an OpenStreetMap lookup to pin the place guess → Street View / Mapillary / OSM links to verify. People are never identified | ✅ (Claude + network for steps 3–4) |
-| **Claude synthesis** | Sends the **structured findings only (never audio)** to Claude for ranked geolocation hypotheses. Uses `ANTHROPIC_API_KEY` if set, otherwise the local `claude` CLI (Claude Code) automatically whenever it is on `PATH` | ✅ when `claude` or an API key is available |
+| **Visuals (screengrabs / video frames)** | Web UI *Visuals* tab, or an images-only run from the *Screengrabs* input tab. Adds images by upload or grabs frames from the run's video (at given times, every N s, or on scene changes; YouTube runs download the ≤720p video stream on first use). Then: EXIF GPS/time → OCR (tesseract, if installed) → AI vision clue extraction (text, businesses, road-sign conventions, plates, architecture, vegetation, driving side → country / region / place guess) → business location (the selected model is asked, text only, where in the assumed city the businesses seen together are, with coordinates; runs automatically after the analysis) and an OpenStreetMap lookup to pin the place guess → Street View / Mapillary / OSM links to verify. People are never identified | ✅ (AI + network for steps 3–4) |
+| **AI synthesis** | Sends the **structured findings only (never audio)** to the selected backend for ranked geolocation hypotheses. Claude uses `ANTHROPIC_API_KEY` if set, otherwise the local `claude` CLI (Claude Code) automatically whenever it is on `PATH` | ✅ when a backend is configured |
 
-An offline rule-based summary (for example ENF grid ∩ species range) always runs, with or without Claude.
+An offline rule-based summary (for example ENF grid ∩ species range) always runs, with or without AI.
 
 ## Install
 
@@ -49,7 +53,7 @@ uv pip install -e '.[birdnet]'                   # birdnetlib + TensorFlow (macO
 export ANTHROPIC_API_KEY=sk-ant-...              # optional: use the API instead of the CLI
 # no variable needed for the local `claude` CLI: it is used automatically when on PATH and no API key is set
 export OSINT_DISABLE_CLAUDE_CLI=1                # optional: ignore the CLI even if installed
-export OSINT_CLAUDE_CLI_TIMEOUT=90               # optional: seconds to wait for `claude -p` (default 90)
+export OSINT_CLAUDE_CLI_TIMEOUT=90               # optional: seconds to wait for `claude -p` (default 240)
 export OSINT_CLAUDE_MODEL=claude-sonnet-4-5      # optional model override
 export OPENSKY_CLIENT_ID=... OPENSKY_CLIENT_SECRET=...   # optional: historical OpenSky lookups
 ```
@@ -106,7 +110,7 @@ Two columns, `timestamp,frequency`. Timestamps can be ISO-8601 (`2026-06-01T12:0
 
 ## Web app
 
-The web app is the easiest way to use the toolkit. It runs entirely on your machine and serves its own assets, so it works offline (only YouTube/Instagram downloads, ADS-B, GBIF, OpenStreetMap and Claude need the network).
+The web app is the easiest way to use the toolkit. It runs entirely on your machine and serves its own assets, so it works offline (only YouTube/Instagram downloads, ADS-B, GBIF, OpenStreetMap and AI providers need the network).
 
 ### Run it
 
@@ -130,14 +134,14 @@ Stop it with **Ctrl+C**. Runs are saved to `./runs/` (set `OSINT_ANALYZIER_RUNS`
    - **⬆ Upload audio / video**: drag and drop or browse (.wav .mp3 .m4a .aac .ogg .opus .flac .mp4 .mov .webm .mkv …).
    - **▶ Video link**: a YouTube link (watch, youtu.be, Shorts, live) or an Instagram post or reel (see [Instagram links](#instagram-links)). Links are strictly validated and rebuilt from the video id, so playlists and other sites are refused.
    - **🖼 Screengrabs**: images only, for a run that is purely visual geolocation.
-2. **Set options** if you need them: which detectors to run, clip start and duration, a candidate lat/lon/radius for ADS-B, the recording time, a species list, the Whisper model, an ENF reference CSV, and whether to ask Claude.
+2. **Set options** if you need them: which detectors to run, clip start and duration, a candidate lat/lon/radius for ADS-B, the recording time, a species list, the Whisper model, an ENF reference CSV, and whether to request AI synthesis.
 3. **Watch it run**: the job moves through queued → downloading → analysing, with a live progress log.
 4. **Read the results** in two tabs:
-   - **🔊 Audio**: an audio player where every ▶ timestamp (aircraft passes, bird detections, transcript lines) jumps there and plays. The spectrogram viewer (full band, ENF zoom, ENF track, aircraft 20–500 Hz, bird band) has scroll-zoom, drag-pan and a time/frequency readout, and clicking it also seeks. Panels cover the geolocation summary, Claude synthesis, ENF, aircraft + ADS-B, bioacoustics + GBIF, speech with translation, sirens and phone tones, and the YouTube or Instagram metadata (labelled as poster-supplied, not derived from the analysis).
-   - **🖼 Visuals**: add screengrabs or **Grab frames** from the run's video, at chosen times (e.g. `27 28 29`), every N seconds, or on scene changes. **Analyse** reads EXIF, runs OCR, asks Claude for clues and searches OpenStreetMap for places where the visible businesses sit together, with Street View and Mapillary links to check them. People in images are never identified.
+   - **🔊 Audio**: an audio player where every ▶ timestamp (aircraft passes, bird detections, transcript lines) jumps there and plays. The spectrogram viewer (full band, ENF zoom, ENF track, aircraft 20–500 Hz, bird band) has scroll-zoom, drag-pan and a time/frequency readout, and clicking it also seeks. Panels cover the geolocation summary, AI synthesis, ENF, aircraft + ADS-B, bioacoustics + GBIF, speech with translation, sirens and phone tones, and the YouTube or Instagram metadata (labelled as poster-supplied, not derived from the analysis).
+   - **🖼 Visuals**: add screengrabs or **Grab frames** from the run's video, at chosen times (e.g. `27 28 29`), every N seconds, or on scene changes. **Analyse** reads EXIF, runs OCR, asks the selected model for clues and searches OpenStreetMap for places where the visible businesses sit together, with Street View and Mapillary links to check them. People in images are never identified.
 5. **Share it**: **📄 Open report**, **⬇ PDF**, **⬇ HTML** or **⬇ JSON** (see [Shareable report](#shareable-report)).
 
-The **Recent runs** sidebar lists everything in `runs/`, including runs made with the CLI, with badges for the source (Instagram, YouTube), the ENF result and the number of images. Click one to reopen it, or re-run Claude on it.
+The **Recent runs** sidebar lists everything in `runs/`, including runs made with the CLI, with badges for the source (Instagram, YouTube), the ENF result and the number of images. Click one to reopen it, or re-run AI on it.
 
 ### Instagram links
 
@@ -159,7 +163,7 @@ Either way, the requests are made as your account. Images are only fetched from 
 
 ### Shareable report
 
-The report is a single self-contained HTML file: spectrograms, the ENF track and every screengrab or video frame are embedded, so it can be emailed or attached as one file. It opens with a bottom-line summary and headline tiles, then the ranked hypotheses, Claude synthesis, visual geolocation (images, clues, OSM candidates with Street View/Mapillary links), speech, wildlife, tones/sirens, aircraft, ENF, the full spectrogram and the source, with the transcript (plus English translation) and methods in appendices. Large spectrograms are re-encoded as JPEG to keep the file to a few MB. PDF export prints the same page with a local headless Chrome, Chromium or Edge using a throwaway profile; set `OSINT_CHROME` to choose the browser. Without one, use the report's **Print / Save as PDF** button.
+The report is a single self-contained HTML file: spectrograms, the ENF track and every screengrab or video frame are embedded, so it can be emailed or attached as one file. It opens with a bottom-line summary and headline tiles, then the ranked hypotheses, AI synthesis, visual geolocation (images, clues, OSM candidates with Street View/Mapillary links), speech, wildlife, tones/sirens, aircraft, ENF, the full spectrogram and the source, with the transcript (plus English translation) and methods in appendices. Large spectrograms are re-encoded as JPEG to keep the file to a few MB. PDF export prints the same page with a local headless Chrome, Chromium or Edge using a throwaway profile; set `OSINT_CHROME` to choose the browser. Without one, use the report's **Print / Save as PDF** button.
 
 ### Web API
 
@@ -171,8 +175,8 @@ Web API (all under `/api`): `POST /analyze` (multipart file), `POST /analyze-url
 - **Aircraft**: Doppler ratio *r = f_approach / f_recede* gives *v ≈ c·(r−1)/(r+1)*. Live ADS-B snapshots only describe current traffic. They help with recent or live footage, or with learning typical traffic, aircraft types and approach paths over a candidate site.
 - **Bioacoustics**: GBIF occurrence counts carry observer bias (lots of records from the US and Europe). Treat them as a range filter, not a probability.
 - **Speech**: the clue extraction is heuristic. Always verify by hand.
-- **Visuals**: business locations come from Claude's knowledge, not a live map search, so treat them as leads and verify each spot in Street View or Mapillary; chains present in many places only help in combination. Images go to Claude only when you click *Analyse*; the business lookup sends only the city, the names and the text read from signs, and the place-guess lookup sends only the place text to OpenStreetMap.
-- **Translation**: non-English transcripts get a *Translate to English* button in the speech card (Claude, segment by segment). Hover a line for its translation or click ▸ EN to expand it; the English text is also passed to Claude synthesis.
+- **Visuals**: business locations come from the selected model’s knowledge, not a live map search, so treat them as leads and verify each spot in Street View or Mapillary; chains present in many places only help in combination. Images go to the selected provider only when you click *Analyse*; the business lookup sends only the city, the names and the text read from signs, and the place-guess lookup sends only the place text to OpenStreetMap.
+- **Translation**: non-English transcripts get a *Translate to English* button in the speech card (selected AI, segment by segment). Hover a line for its translation or click ▸ EN to expand it; the English text is also passed to AI synthesis.
 - **Claude CLI**: calls run as a plain completion (no tools except Read for images, no MCP servers, no project context) at `OSINT_CLAUDE_EFFORT` (default `medium`) with a `OSINT_CLAUDE_CLI_TIMEOUT` of 240 s.
 - **Sirens & phone tones**: a matched tone plan is a strong clue for which phone network generated the tone. That can be the far end of an international call, and films, TV and games reuse these sounds. Siren styles are only weak regional hints: wail/yelp is common far beyond North America, and the hi-lo interval hints (fourth ≈ German Martinhorn, whole tone ≈ French "pin-pon") vary by service. Tones too quiet to read the cadence are reported as nothing rather than a guess, and single engine revs are not counted as sirens. In synthetic tests a ringback was still read correctly at about −9 dB broadband SNR, and below that it drops out instead of being mislabelled.
 
@@ -191,7 +195,7 @@ src/osint_analyzier/
   spectrogram.py      full / ENF / aircraft / bird spectrogram PNGs (+ axis metadata for the UI)
   synthetic.py        synthetic test signals
   pipeline.py         orchestration -> report.json
-  synthesis.py        rule-based summary + optional Claude synthesis
+  synthesis.py        rule-based summary + optional AI synthesis
   instagram.py        Instagram post/reel ingestion (yt-dlp, opt-in cookies)
   report.py           shareable HTML report + PDF via headless Chrome
   cli.py              click CLI

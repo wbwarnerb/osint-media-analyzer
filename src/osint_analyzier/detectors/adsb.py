@@ -80,7 +80,7 @@ def bbox(lat, lon, radius_km):
 def opensky_states(lat, lon, radius_km=40, when: int | None = None, client: httpx.Client | None = None) -> list[dict]:
     lamin, lamax, lomin, lomax = bbox(lat, lon, radius_km)
     params = {"lamin": f"{lamin:.4f}", "lamax": f"{lamax:.4f}", "lomin": f"{lomin:.4f}", "lomax": f"{lomax:.4f}"}
-    if when:
+    if when is not None:
         params["time"] = int(when)
     c = client or httpx.Client(timeout=25, headers=UA)
     try:
@@ -173,12 +173,45 @@ def correlate(events: list[dict], aircraft: list[dict], radius_km=40.0, recordin
 
 
 def analyze(events, lat, lon, radius_km=40.0, when: int | None = None, recording_start=None) -> dict:
-    fetched = fetch_aircraft(lat, lon, radius_km, when=when)
-    corr = correlate(events, fetched["aircraft"], radius_km, recording_start)
-    note = ("Live ADS-B snapshots only reflect *current* traffic; they are meaningful for recent/live recordings "
-            "or to learn typical traffic patterns (flight paths, aircraft types) over a candidate location.")
-    if when:
-        note = "Historical OpenSky snapshot requested (requires OpenSky credentials for most time ranges)."
-    return {"status": "ok" if fetched["aircraft"] or not fetched["errors"] else "error",
-            "aircraft_count": len(fetched["aircraft"]), "aircraft": fetched["aircraft"][:50],
-            "errors": fetched["errors"], "query": fetched["query"], "correlations": corr, "note": note}
+    # Treat a supplied snapshot timestamp as the recording epoch when no capture time is known.
+    base = recording_start or (datetime.fromtimestamp(when, timezone.utc) if when is not None else None)
+    if base and base.tzinfo is None:
+        base = base.replace(tzinfo=timezone.utc)
+    if not base or not events:
+        fetched = fetch_aircraft(lat, lon, radius_km, when=when if when is not None else int(base.timestamp()) if base else None)
+        return {**fetched, "status": "ok" if fetched["aircraft"] or not fetched["errors"] else "error",
+                "aircraft_count": len(fetched["aircraft"]), "correlations": [],
+                "note": "Snapshot only. Time-aligned candidates require capture time and a detected pass."}
+
+    snapshots, correlations, errors = {}, [], {}
+    for ev in events:
+        arrival = base.timestamp() + ev["center"]
+        # Bound historical API traffic and reuse snapshots for nearby detections.
+        targets = [when] if when is not None and recording_start else [round(arrival - dt) for dt in (0, 15, 30)]
+        positions = {}
+        for t in targets:
+            if t not in snapshots and len(snapshots) < 30:
+                snapshot = fetch_aircraft(lat, lon, radius_km, when=t)
+                snapshots[t] = snapshot["aircraft"]
+                errors.update(snapshot["errors"])
+            for a in snapshots.get(t, []):
+                if a.get("on_ground") or a.get("time_position") is None or a.get("alt_ft") is None:
+                    continue
+                delay = math.hypot(a["distance_km"], a["alt_ft"] * .0003048) / .343
+                residual = abs(a["time_position"] + delay - arrival)
+                if residual <= 10:
+                    previous = positions.get(a["icao24"])
+                    if not previous or previous["residual_s"] > residual:
+                        positions[a["icao24"]] = dict(a, residual_s=round(residual, 2), sound_delay_s=round(delay, 2))
+        entry = correlate([ev], list(positions.values()), radius_km, base)[0]
+        for a in entry["candidates"]:
+            obs = positions[a["icao24"]]
+            a.update(residual_s=obs["residual_s"], sound_delay_s=obs["sound_delay_s"],
+                     time_position=obs["time_position"], score=round(a["score"] * math.exp(-obs["residual_s"]/10), 3))
+        entry["candidates"].sort(key=lambda a: -a["score"])
+        correlations.append(entry)
+    aircraft = {a["icao24"]: a for rows in snapshots.values() for a in rows}
+    return {"status": "ok" if aircraft or not errors else "error", "aircraft_count": len(aircraft),
+            "aircraft": list(aircraft.values())[:50], "errors": errors, "correlations": correlations,
+            "query": {"lat": lat, "lon": lon, "radius_km": radius_km, "times": list(snapshots)},
+            "note": "Historical snapshots only, up to 30 requests. Approximate sound delay, no terrain correction."}

@@ -140,9 +140,9 @@ def _bottom_line(report, d) -> str:
     head = s.get("headline") or "Insufficient evidence for a location hypothesis."
     out = [f'<div class="bottomline"><div class="bl-label">Bottom line</div>'
            f'<div class="bl-head">{e(head)}</div>']
-    if cl.get("status") == "ok" and cl.get("hypotheses"):
+    if not cl.get("stale") and cl.get("status") == "ok" and cl.get("hypotheses"):
         h = cl["hypotheses"][0]
-        out.append(f'<div class="bl-claude"><b>Claude synthesis, top hypothesis:</b> {e(h.get("location"))} '
+        out.append(f'<div class="bl-claude"><b>AI synthesis, top hypothesis:</b> {e(h.get("location"))} '
                    f'{meter(h.get("confidence"))}</div>')
     if hyps:
         out.append('<ol class="bl-hyps">')
@@ -209,7 +209,7 @@ def _claude(report) -> str:
     cl = report.get("claude") or {}
     if cl.get("status") != "ok" or not cl.get("hypotheses"):
         return ""
-    out = []
+    out = [note("Evidence changed after this analysis. Re-run synthesis to update.", "warn")] if cl.get("stale") else []
     for h in cl["hypotheses"]:
         sup = "".join(f"<li>{e(x)}</li>" for x in h.get("supporting_evidence") or [])
         con = "".join(f"<li>{e(x)}</li>" for x in h.get("conflicting_evidence") or [])
@@ -223,7 +223,7 @@ def _claude(report) -> str:
         out.append(f"<h3>Overall assessment</h3><p>{e(cl['overall_assessment'])}</p>")
     if cl.get("recommended_next_steps"):
         out.append("<h3>Recommended next steps</h3><ol>" + "".join(f"<li>{e(x)}</li>" for x in cl["recommended_next_steps"]) + "</ol>")
-    out.append(note(f"Produced by Claude ({e(cl.get('backend'))}) from the structured findings only, never the raw audio."))
+    out.append(note(f"Produced by AI ({e(cl.get('backend'))}) from the structured findings only, never the raw audio."))
     return "".join(out)
 
 
@@ -296,13 +296,13 @@ def _visuals(report, out_dir) -> str:
                          f"<span class='mono'>{c['lat']:.5f}, {c['lon']:.5f}</span>",
                          " · ".join(f'<a href="{e(L[k])}">{lbl}</a>' for k, lbl in
                                     (("street_view", "Street View"), ("mapillary", "Mapillary"), ("osm", "OSM"), ("google_maps", "Maps")) if L.get(k))])
-        out.append(f"<h3>Where the businesses are (Claude)</h3><p class='sub'>Asked where in <b>{e(z.get('area'))}</b> "
+        out.append(f"<h3>Where the businesses are (AI)</h3><p class='sub'>Asked where in <b>{e(z.get('area'))}</b> "
                    f"these sit together: {e(', '.join(z.get('names') or []))}.</p>"
-                   + (table(["#", "Spot", "Confidence", "Businesses", "Lat, lon", "Verify"], rows) or "<p>Claude could not place them together.</p>")
+                   + (table(["#", "Spot", "Confidence", "Businesses", "Lat, lon", "Verify"], rows) or "<p>AI could not place them together.</p>")
                    + (note("Not placed: " + e(", ".join(z["not_found"]))) if z.get("not_found") else "")
                    + note(e(z.get("note"))))
     elif z.get("status"):
-        out.append("<h3>Where the businesses are (Claude)</h3>" + note(e(z.get("error") or z.get("reason") or z.get("status")), "warn"))
+        out.append("<h3>Where the businesses are (AI)</h3>" + note(e(z.get("error") or z.get("reason") or z.get("status")), "warn"))
     o = v.get("osm") or {}
     if o.get("status") == "ok":
         rows = []
@@ -480,7 +480,7 @@ def _bio(report, d, out_dir) -> str:
     j = x.get("judgement") or {}
     if j.get("status") == "ok":
         ml = j.get("most_likely") or {}
-        out.append(f"<h3>Claude's judgement from the species</h3><div class='callout'><div class='hrow'><b>{e(ml.get('location'))}</b>"
+        out.append(f"<h3>AI's judgement from the species</h3><div class='callout'><div class='hrow'><b>{e(ml.get('location'))}</b>"
                    f"{meter(ml.get('confidence'))}</div><p>{e(ml.get('reasoning'))}</p></div>")
         if j.get("alternatives"):
             out.append(table(["Alternative", "Confidence", "Why"], [[e(a.get("location")), meter(a.get("confidence")), e(a.get("reasoning"))]
@@ -526,7 +526,7 @@ def _transcript(d) -> str:
     tr = (x.get("translation") or {}).get("segments") if (x.get("translation") or {}).get("status") == "ok" else None
     rows = []
     for i, s in enumerate(segs):
-        r = [f"<span class='mono'>{_t(s.get('start'))}</span>", e(s.get("text"))]
+        r = [f"<span class='mono'>{_t(s.get('start'))}</span>", e(((s["speaker"] + " · ") if s.get("speaker") else "") + (s.get("text") or ""))]
         if tr is not None:
             r.append(e(tr[i] if i < len(tr) and tr[i] else ""))
         rows.append(r)
@@ -570,8 +570,8 @@ METHODS = [
     ("Phone tones & sirens", "Matches tone frequencies and on/off cadence to ITU-T E.180 national plans, and classifies siren sweeps and two-tone patterns. Films, TV and international calls can carry foreign tones."),
     ("Bioacoustics", "BirdNET detections, reviewed by the analyst, then GBIF occurrence records by state/province. GBIF has strong observer bias: treat it as a range filter, not a probability."),
     ("Speech", "Local Whisper transcription with heuristic clue extraction (places, currency, regional terms). Translations are machine-made. Verify both by hand."),
-    ("Visuals", "EXIF metadata, OCR, Claude vision clue extraction, and OpenStreetMap brand co-location (Nominatim + Overpass). OSM coverage of shops is uneven. Verify every candidate on street-level imagery."),
-    ("Summary", "The rule-based summary combines detector outputs offline. Claude synthesis, when run, sees only the structured findings, never the raw media."),
+    ("Visuals", "EXIF metadata, OCR, AI vision clue extraction, and OpenStreetMap brand co-location (Nominatim + Overpass). OSM coverage of shops is uneven. Verify every candidate on street-level imagery."),
+    ("Summary", "The rule-based summary combines detector outputs offline. AI synthesis, when run, sees only the structured findings, never the raw media."),
 ]
 
 
@@ -675,7 +675,11 @@ def render_html(report: dict, out_dir: str | Path, dst: str | Path) -> Path:
 
     secs = [
         ("assessment", "Assessment", _assessment(report), "Ranked location hypotheses from all detectors, with the evidence behind them."),
-        ("claude", "Claude synthesis", _claude(report), ""),
+        ("timeline", "Evidence timeline", table(["ID", "Time", "Source", "Observation", "Score"],
+            [[e(row["id"]), _t(row["start"]) if row.get("start") is not None else "–", e(row["source"]),
+              e(row["label"]), e(row.get("confidence") or "–")] for row in report.get("summary", {}).get("timeline", [])]),
+            "Review markers and scores are not calibrated probabilities."),
+        ("claude", "AI synthesis", _claude(report), ""),
         ("visuals", "Visual geolocation", _visuals(report, out_dir), "Screengrabs and video frames, the clues read from them, and candidate locations."),
         ("speech", "Speech & language", _speech(d), ""),
         ("bio", "Wildlife sounds", _bio(report, d, out_dir), ""),

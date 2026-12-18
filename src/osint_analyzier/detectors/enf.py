@@ -17,7 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
-from scipy.signal import butter, sosfiltfilt, stft, welch
+from scipy.signal import correlate, butter, sosfiltfilt, stft, welch
 
 from ..audio import decimate_to
 
@@ -354,9 +354,13 @@ def correlate_reference(track_times, track_freqs, ref_times, ref_freqs, step_s=1
         return {"status": "error", "message": "Reference log is shorter than the recording"}
     qz = q - q.mean()
     qn = np.linalg.norm(qz) + 1e-12
-    windows = np.lib.stride_tricks.sliding_window_view(r, n)
-    wz = windows - windows.mean(axis=1, keepdims=True)
-    corr = (wz @ qz) / (np.linalg.norm(wz, axis=1) * qn + 1e-12)
+    # Center once and use rolling sums to avoid a reference_length × clip_length allocation.
+    centered = r - r.mean()
+    sums = np.r_[0., centered.cumsum()]
+    squares = np.r_[0., (centered**2).cumsum()]
+    energy = squares[n:] - squares[:-n] - (sums[n:] - sums[:-n])**2 / n
+    corr = correlate(centered, qz, mode="valid") / (np.sqrt(np.maximum(energy, 0)) * qn + 1e-12)
+    corr = np.clip(corr, -1, 1)
     matches = []
     for i in _distinct_peaks(corr, top_n, exclusion=max(5, n // 2)):
         start = float(rgrid[i] - grid[0] + recording_offset_s)
@@ -399,3 +403,39 @@ def write_reference_csv(path, start: datetime, freqs, step_s=1.0):
         for i, f in enumerate(freqs):
             w.writerow([(start + timedelta(seconds=i * step_s)).isoformat(), f"{f:.5f}"])
     return Path(path)
+
+
+def compare_library(track, directory):
+    """Check independently supplied grid CSVs and reference WAVs. Expose drift trials separately."""
+    from ..audio import load_wav
+    results = []
+    for path in sorted(Path(directory).iterdir()):
+        if path.suffix.lower() not in (".csv", ".wav"):
+            continue
+        row = {"reference": path.name}
+        results.append(row)
+        try:
+            if path.suffix.lower() == ".wav":
+                reference = analyze(*load_wav(path))
+                rt = reference.get("track")
+                if not rt or reference.get("nominal_frequency") != track["nominal"]:
+                    row.update(status="skipped", message="No compatible hum in reference recording")
+                    continue
+                times, freqs, absolute = rt["times"], rt["freqs"], False
+            else:
+                times, freqs, absolute = load_reference_csv(path)
+                if abs(np.median(freqs) - track["nominal"]) > .5:
+                    row.update(status="skipped", message="Reference frequency mismatch")
+                    continue
+            row.update(correlate_reference(track["times"], track["freqs"], times, freqs, ref_is_absolute=absolute))
+            if row["status"] == "ok" and row["samples_compared"] >= 600:
+                row["clock_trials"] = []
+                for ppm in (-500, -100, 100, 500):
+                    trial = correlate_reference(np.asarray(track["times"])*(1 + ppm / 1e6),
+                                                track["freqs"], times, freqs, ref_is_absolute=absolute)
+                    if trial["status"] == "ok":
+                        row["clock_trials"].append({"ppm": ppm, **trial["best"]})
+                row["warnings"].append("Exploratory clock drift trials add chances of a coincidental fit.")
+        except (OSError, ValueError, KeyError, IndexError) as exc:
+            row.update(status="error", message=str(exc))
+    return results

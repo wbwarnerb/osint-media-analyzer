@@ -49,6 +49,10 @@ def ffprobe_metadata(path: str | Path) -> dict:
         "make": tags.get("com.apple.quicktime.make") or tags.get("make"),
         "model": tags.get("com.apple.quicktime.model") or tags.get("model"),
         "has_video": any(s.get("codec_type") == "video" for s in data.get("streams", [])),
+        "streams": [{k: s[k] for k in ("codec_type", "codec_name", "channels", "sample_rate", "start_time",
+                                        "duration", "avg_frame_rate", "width", "height", "bit_rate") if k in s}
+                    for s in data.get("streams", [])],
+        "encoder": tags.get("encoder"),
         "audio_streams": sum(1 for s in data.get("streams", []) if s.get("codec_type") == "audio"),
     }
     return {k: v for k, v in meta.items() if v not in (None, "")}

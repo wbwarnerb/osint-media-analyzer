@@ -299,3 +299,8 @@ def test_business_search_cleans_claude_answer():
     assert c["confidence"] == 1.0 and (c["lat"], c["lon"]) == (34.0165, -118.4967)   # centre of the members
     assert c["matched"] == 2 and c["of"] == 2 and r["not_found"] == ["Cleopatra Ink"]
     assert visuals.business_search("", ["A"], ask=ask)["status"] == "error"
+
+
+def test_interval_frames_respect_clip(video, tmp_path):
+    got = visuals.extract_frames(video, tmp_path / "clipframes", times=[1, 5], every_s=1, start_s=2, duration_s=2)
+    assert [t for t, _ in got] == [2, 3]

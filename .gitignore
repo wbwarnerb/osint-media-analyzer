@@ -25,3 +25,6 @@ id_ed25519*
 .pypirc
 *credentials*.json
 *secret*.json
+
+# Local detector weights and reference data
+.models/

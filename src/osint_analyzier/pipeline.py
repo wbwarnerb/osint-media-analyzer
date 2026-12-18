@@ -2,19 +2,20 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 import traceback
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Callable
 
 import numpy as np
 
-from . import __version__, audio, spectrogram, synthesis, youtube
-from .detectors import adsb, aircraft, bioacoustics, enf, enf_match, speech, tones
+from . import providers, __version__, audio, spectrogram, synthesis, youtube
+from .detectors import context, listening, soundscape, adsb, aircraft, bioacoustics, enf, enf_match, speech, tones
 
-DETECTORS = ("enf", "bioacoustics", "speech", "aircraft", "tones")
+DETECTORS = ("enf", "bioacoustics", "speech", "aircraft", "tones", "environment", "continuity", "references", "context")
 
 
 @dataclass
@@ -39,6 +40,12 @@ class Options:
     enf_grids: list[str] = field(default_factory=list)   # empty = every grid with a matching nominal frequency
     enf_from: datetime | None = None       # search window; default comes from the recording/upload date
     enf_to: datetime | None = None
+    verify_birds: bool = False
+    local_translation: bool = False
+    diarize: bool = False
+    multilingual: bool = False
+    enhance: bool = False
+    ai_backend: providers.Provider = "claude"
     claude: bool = False
     claude_model: str | None = None
     spectrograms: bool = True
@@ -143,6 +150,10 @@ def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
             rec_start = datetime.fromisoformat(str(meta["creation_time"]).replace("Z", "+00:00"))
         except ValueError:
             pass
+    if rec_start:
+        if rec_start.tzinfo is None:
+            rec_start = rec_start.replace(tzinfo=timezone.utc)
+        rec_start += timedelta(seconds=opts.start_s or 0)
     month = opts.month or (rec_start.month if rec_start else None)
 
     report: dict = {
@@ -164,6 +175,9 @@ def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
         say("ENF mains-hum analysis")
         d["enf"] = _run("enf", lambda: enf.analyze(y, sr), timings, errors)
         tr = (d["enf"] or {}).get("track")
+        if tr and d["enf"].get("nominal_frequency") and os.getenv("OSINT_ENF_REFERENCES"):
+            d["enf"]["library"] = _run("enf_library", lambda: enf.compare_library(
+                tr, os.environ["OSINT_ENF_REFERENCES"]), timings, errors)
         if tr and opts.enf_reference_csv:
             d["enf"]["reference_correlation"] = _run(
                 "enf_reference", lambda: enf.correlate_reference_csv(tr, opts.enf_reference_csv), timings, errors)
@@ -182,14 +196,44 @@ def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
     if "bioacoustics" in opts.detectors:
         say("Bioacoustics (BirdNET / GBIF)")
         d["bioacoustics"] = _run("bioacoustics", lambda: bioacoustics.analyze(
-            y, sr, clip.path, lat=opts.lat, lon=opts.lon, date=rec_start, species=opts.species, month=month,
+            y, sr, clip.path, lat=opts.lat if opts.verify_birds else None,
+            lon=opts.lon if opts.verify_birds else None, date=rec_start, species=opts.species, month=month,
             use_birdnet=opts.use_birdnet, gbif_lookup=opts.gbif), timings, errors)
     if "speech" in opts.detectors:
         say("Speech / language analysis")
         d["speech"] = _run("speech", lambda: speech.analyze(clip.path, model_size=opts.whisper_model,
                                                             language=opts.language,
-                                                            allow_download=opts.allow_model_download),
+                                                            allow_download=opts.allow_model_download,
+                                                            local_translation=opts.local_translation,
+                                                            diarize=opts.diarize, multilingual=opts.multilingual),
                            timings, errors)
+    if opts.enhance:
+        say("Preparing independent audio tracks")
+        channels = next((s.get("channels", 1) for s in meta.get("streams", []) if s.get("codec_type") == "audio"), 1)
+        tracks = _run("tracks", lambda: listening.channels(src, out_dir, opts.start_s, clip.duration, channels), timings, errors)
+        if "enhanced" in tracks:
+            report["input"]["tracks"] = tracks
+            if "speech" in d:
+                d["speech_retry"] = _run("speech_retry", lambda: speech.analyze(
+                    out_dir / tracks["enhanced"], model_size=opts.whisper_model, language=opts.language,
+                    allow_download=opts.allow_model_download), timings, errors)
+    if "environment" in opts.detectors:
+        say("Environmental sounds (YAMNet)")
+        d["environment"] = _run("environment", lambda: soundscape.classify(y, sr), timings, errors)
+    if "references" in opts.detectors and os.getenv("OSINT_SOUND_LIBRARY"):
+        d["references"] = _run("references", lambda: soundscape.references(y, sr, os.environ["OSINT_SOUND_LIBRARY"]), timings, errors)
+    if "continuity" in opts.detectors:
+        d["continuity"] = _run("continuity", lambda: soundscape.continuity(
+            y, sr, meta, d.get("enf", {}).get("track")), timings, errors)
+
+    if "context" in opts.detectors:
+        if rec_start and opts.lat is not None and opts.lon is not None:
+            d["context"] = _run("context", lambda: context.verify(
+                opts.lat, opts.lon, rec_start, d.get("environment", {}).get("events", [])), timings, errors)
+        video = next((s for s in meta.get("streams", []) if s.get("codec_type") == "video"), None)
+        if video:
+            d["flicker"] = _run("flicker", lambda: context.flicker(
+                src, video, opts.start_s, clip.duration, d.get("enf", {}).get("nominal_frequency")), timings, errors)
 
     if opts.spectrograms:
         say("Rendering spectrograms")
@@ -211,8 +255,8 @@ def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
     say("Synthesising")
     report["summary"] = synthesis.heuristic_summary(report)
     if opts.claude:
-        say("Claude synthesis")
-        report["claude"] = _run("claude", lambda: synthesis.claude_synthesis(report, model=opts.claude_model),
+        say(f"{opts.ai_backend} synthesis")
+        report["claude"] = _run("claude", lambda: synthesis.claude_synthesis(report, model=opts.claude_model, backend=None if opts.ai_backend == "claude" else opts.ai_backend),
                                 timings, errors)
     (out_dir / "report.json").write_text(json.dumps(report, indent=2, default=str))
     say("Done")
@@ -242,10 +286,12 @@ def capabilities() -> dict:
         "yt_dlp": youtube.ytdlp_status(),
         "instagram_cookies": __import__("osint_analyzier.instagram", fromlist=["x"]).cookies_mode(),
         "ffmpeg": bool(audio.ffmpeg_path()),
+        "yamnet": (soundscape.model_dir() / "saved_model.pb").exists(),
         "birdnet": bioacoustics.birdnet_available(),
         "speech_backend": speech.backend_available(),
         "claude_backend": synthesis.claude_backend(),
         "claude": synthesis.claude_info(),
+        "providers": {"claude": synthesis.claude_info(), **providers.available()},
         "detectors": list(DETECTORS),
         "enf_grids": {k: {"name": v["name"], "nominal": v["nominal"], "covers": v["covers"], "lag": v["lag"]}
                       for k, v in enf_match.enf_grids.GRIDS.items()},

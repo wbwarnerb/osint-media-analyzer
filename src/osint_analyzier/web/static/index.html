@@ -4,11 +4,18 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>osint-analyzier · audio &amp; image geolocation workstation</title>
-<link rel="stylesheet" href="/static/style.css?v=18">
+<link rel="stylesheet" href="/static/style.css?v=19">
 </head>
 <body>
 <header>
   <div class="brand"><span class="logo">osint<b>·</b>analyzier</span> <small>audio &amp; image geolocation workstation</small></div>
+  <label class="field">Analysis backend
+    <select id="provider" aria-label="Analysis backend">
+      <option value="claude">Claude (default)</option>
+      <option value="openai">OpenAI API</option>
+      <option value="codex">Codex CLI</option>
+    </select><small id="providerstatus" role="status"></small>
+  </label>
   <details class="capsbox">
     <summary id="capsum"><span class="sdot"></span><span id="capstext">Checking tools…</span></summary>
     <div id="caps" class="caps"></div>
@@ -102,6 +109,8 @@
           <label class="det" style="--c:var(--bird)"><input type="checkbox" name="det" value="bioacoustics" checked><span class="sw"></span><span><b>Birds &amp; wildlife</b><small>BirdNET species, GBIF range overlap</small></span></label>
           <label class="det" style="--c:var(--speech)"><input type="checkbox" name="det" value="speech" checked><span class="sw"></span><span><b>Speech</b><small>Transcript, language and place names (Whisper)</small></span></label>
           <label class="det" style="--c:var(--air)"><input type="checkbox" name="det" value="aircraft" checked><span class="sw"></span><span><b>Aircraft</b><small>Passes over the mic, matched to ADS-B</small></span></label>
+          <label class="det" style="--c:var(--speech)"><input type="checkbox" name="det" value="environment" checked><span class="sw"></span><span><b>Environmental sounds</b><small>Local YAMNet event timeline</small></span></label>
+          <label class="det" style="--c:var(--acc)"><input type="checkbox" name="det" value="continuity" checked><span class="sw"></span><span><b>Continuity</b><small>Repeated sound and timing changes</small></span></label>
           <label class="det" style="--c:var(--tone)"><input type="checkbox" name="det" value="tones" checked><span class="sw"></span><span><b>Sirens &amp; phone tones</b><small>Country-specific sirens and dial tones</small></span></label>
         </div>
       </section>
@@ -119,13 +128,18 @@
           <summary>Advanced <span class="muted small">· Whisper model, ENF reference CSV, grid-log dates, BirdNET, GBIF, ADS-B</span></summary>
           <div class="fields">
             <label class="field">Whisper model
-              <select id="wmodel"><option>tiny</option><option selected>base</option><option>small</option><option>medium</option><option>large-v3</option></select>
+              <select id="wmodel"><option>tiny</option><option selected value="base">Quick · base</option><option>small</option><option value="medium">Standard · medium</option><option value="large-v3">Deep · large-v3</option></select>
             </label>
             <label class="field">ENF reference CSV <input type="file" id="enfref" accept=".csv,text/csv"></label>
             <label class="field">Grid-log search from (UTC) <input id="enffrom" type="date"></label>
             <label class="field">…to <input id="enfto" type="date"></label>
           </div>
           <div class="checks">
+            <label><input type="checkbox" id="verify_birds"> Filter BirdNET by candidate coordinates (verification only)</label>
+            <label><input type="checkbox" id="local_translation"> Translate speech to English locally</label>
+            <label><input type="checkbox" id="diarize"> Separate speakers (local pyannote model)</label>
+            <label><input type="checkbox" id="multilingual"> Detect language changes</label>
+            <label><input type="checkbox" id="enhance"> Extract enhanced and stereo tracks and retry speech</label>
             <label><input type="checkbox" id="adsb"> Query ADS-B near lat/lon</label>
             <label><input type="checkbox" id="birdnet" checked> BirdNET</label>
             <label><input type="checkbox" id="gbif" checked> GBIF range lookup</label>
@@ -139,7 +153,7 @@
     <aside class="runpanel panel">
       <h2>Ready to run</h2>
       <ul id="runsummary" class="summary"></ul>
-      <label class="claudeopt"><input type="checkbox" id="claude"><span>Claude synthesis<small>Only the structured findings are sent, never the audio or images.</small></span></label>
+      <label class="claudeopt"><input type="checkbox" id="claude"><span>AI synthesis<small>Only the structured findings are sent, never the audio or images.</small></span></label>
       <button id="go" class="primary big" disabled>Analyze</button>
       <span id="status" class="muted small"></span>
       <div id="progress" class="progress" hidden><div class="bar"><i></i></div></div>
@@ -162,11 +176,11 @@
         <div class="rvbar">
           <span id="rvcount" class="mono"></span>
           <span class="spacer"></span>
-          <button id="rvall" class="btn tiny">Select up to 6</button><button id="rvnone" class="btn tiny">Clear</button>
+          <button id="rvrank" class="btn tiny">Rank locally + OCR</button> <button id="rvall" class="btn tiny">Select up to 6</button><button id="rvnone" class="btn tiny">Clear</button>
           <label class="btn tiny">＋ Add screengrabs<input type="file" id="rvup" multiple hidden accept="image/*"></label>
         </div>
         <div id="rvgallery" class="rvgallery"></div>
-        <p class="small muted">Click a frame to select it. Claude looks at up to 6 frames per analysis, so pick the ones with the clearest signs, shopfronts, plates or landmarks. People in images are never identified.</p>
+        <p class="small muted">Click a frame to select it. AI looks at up to 6 frames per analysis, so pick the ones with the clearest signs, shopfronts, plates or landmarks. People in images are never identified.</p>
         <label class="field">Note for the analysis (optional)
           <textarea id="rvnote" rows="2" placeholder="e.g. filmed in summer, probably the US"></textarea></label>
       </div>
@@ -177,7 +191,7 @@
         <span id="rvstatus" class="small muted"></span>
         <div id="rvprogress" class="progress" hidden><div class="bar"><i></i></div></div>
         <button id="rvskip" class="btn">Skip to results</button>
-        <p class="small muted">Sends the selected frames, their OCR text and EXIF data to Claude. You can rerun it, or search OpenStreetMap, from the results page's Visuals tab.</p>
+        <p class="small muted">Sends the selected frames, their OCR text and EXIF data to AI. You can rerun it, or search OpenStreetMap, from the results page's Visuals tab.</p>
       </aside>
     </div>
   </section>
@@ -233,7 +247,7 @@
           <p id="mapempty" class="mapempty small muted" hidden>No location evidence yet.</p>
         </div>
         <div id="maplist" class="maplist"></div>
-        <p class="small muted">Shading is the strongest score any detector gave a country; broad areas (such as "Europe" from mains hum) shade lightly. Pins mark real coordinates: the place guess, photo GPS and businesses located by Claude. Borders: Natural Earth, public domain.</p>
+        <p class="small muted">Shading is the strongest score any detector gave a country; broad areas (such as "Europe" from mains hum) shade lightly. Pins mark real coordinates: the place guess, photo GPS and businesses located by AI. Borders: Natural Earth, public domain.</p>
       </section>
 
       <section class="dpanel full" id="livepanel">
@@ -268,9 +282,10 @@
       <div id="evidence"></div>
     </section>
 
+    <section class="card" id="timelinecard" hidden></section>
     <section class="card" id="claudecard">
-      <div class="row"><h2><span class="ddot" style="--c:var(--acc)"></span>Claude synthesis</h2><span class="spacer"></span><button id="claudebtn" class="btn">Run Claude</button></div>
-      <p class="small muted">Only the structured findings are sent to Claude, never the audio.</p>
+      <div class="row"><h2><span class="ddot" style="--c:var(--acc)"></span>AI synthesis</h2><span class="spacer"></span><button id="claudebtn" class="btn">Run AI</button></div>
+      <p class="small muted">Only the structured findings are sent to AI, never the audio.</p>
       <div id="claudeout"></div>
     </section>
 
@@ -283,7 +298,7 @@
       <section class="card" id="viscard">
         <h2><span class="ddot" style="--c:var(--speech)"></span>Visual geolocation</h2>
         <p class="small muted">Plan: <b>1</b> read EXIF GPS/time from originals (screengrabs usually have none) ·
-          <b>2</b> OCR the signs (tesseract, offline) · <b>3</b> Claude vision pulls out clues (text, businesses, road-sign conventions,
+          <b>2</b> OCR the signs (tesseract, offline) · <b>3</b> AI vision pulls out clues (text, businesses, road-sign conventions,
           plates, architecture, vegetation, driving side) and proposes a region ·
           <b>4</b> OpenStreetMap finds spots where the visible businesses sit together · <b>5</b> you verify on Street View / Mapillary.
           People in images are never identified.</p>
@@ -330,6 +345,6 @@
   </section>
 </main>
 </div>
-<script src="/static/app.js?v=29"></script>
+<script src="/static/app.js?v=30"></script>
 </body>
 </html>

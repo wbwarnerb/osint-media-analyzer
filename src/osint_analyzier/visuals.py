@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
 import tempfile
+from functools import lru_cache
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -159,7 +161,7 @@ def find_video(run_dir: str | Path) -> Path | None:
 
 def extract_frames(video: str | Path, out_dir: str | Path, every_s: float | None = None,
                    times: list[float] | None = None, scene: float | None = None,
-                   max_frames: int = 24) -> list[tuple[float, Path]]:
+                   max_frames: int = 24, start_s=0, duration_s=None) -> list[tuple[float, Path]]:
     """Grab frames with ffmpeg. Returns [(time_s, jpg_path)] sorted by time."""
     ff = shutil.which("ffmpeg")
     if not ff:
@@ -167,8 +169,11 @@ def extract_frames(video: str | Path, out_dir: str | Path, every_s: float | None
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     max_frames = max(1, min(int(max_frames), MAX_FRAMES))
+    seek = ["-ss", str(start_s)] if start_s else []
+    if duration_s:
+        seek += ["-t", str(duration_s)]
     got: list[tuple[float, Path]] = []
-    for i, t in enumerate(sorted({round(float(x), 2) for x in times or [] if float(x) >= 0})[:max_frames]):
+    for i, t in enumerate(sorted({round(float(x), 2) for x in times or [] if float(x) >= start_s and (not duration_s or float(x) < start_s + duration_s)})[:max_frames]):
         p = out_dir / f"t_{i:03d}.jpg"
         subprocess.run([ff, "-v", "error", "-y", "-ss", f"{t}", "-i", str(video), "-frames:v", "1", "-q:v", "2", str(p)],
                        capture_output=True, timeout=120)
@@ -177,18 +182,18 @@ def extract_frames(video: str | Path, out_dir: str | Path, every_s: float | None
     if every_s:
         every_s = max(0.5, float(every_s))
         pat = out_dir / "e_%03d.jpg"
-        subprocess.run([ff, "-v", "error", "-y", "-i", str(video), "-vf", f"fps=1/{every_s}",
+        subprocess.run([ff, "-v", "error", "-y", *seek, "-i", str(video), "-vf", f"fps=1/{every_s}",
                         "-frames:v", str(max_frames), "-q:v", "2", str(pat)], capture_output=True, timeout=900)
         for i, p in enumerate(sorted(out_dir.glob("e_*.jpg"))):
-            got.append((i * every_s, p))
+            got.append((start_s + i * every_s, p))
     if scene:
         thr = min(0.9, max(0.05, float(scene)))
-        r = subprocess.run([ff, "-v", "info", "-y", "-i", str(video), "-vf", f"select='gt(scene,{thr})',showinfo",
+        r = subprocess.run([ff, "-v", "info", "-y", *seek, "-i", str(video), "-vf", f"select='gt(scene,{thr})',showinfo",
                             "-vsync", "vfr", "-frames:v", str(max_frames), "-q:v", "2", str(out_dir / "s_%03d.jpg")],
                            capture_output=True, text=True, timeout=900)
         ts = [float(m) for m in re.findall(r"pts_time:([0-9.]+)", r.stderr)]
         for i, p in enumerate(sorted(out_dir.glob("s_*.jpg"))):
-            got.append((ts[i] if i < len(ts) else float("nan"), p))
+            got.append((start_s + ts[i] if i < len(ts) else float("nan"), p))
     got.sort(key=lambda x: (math.isnan(x[0]), x[0]))
     return got[:max_frames]
 
@@ -199,21 +204,87 @@ def ocr_available() -> bool:
     return bool(shutil.which("tesseract"))
 
 
-def ocr(path: str | Path, timeout: float = 60) -> list[str]:
-    """Text lines tesseract finds (sparse-text mode suits signs). Empty if tesseract is missing."""
+@lru_cache(maxsize=1)
+def _easy_reader(langs):
+    import easyocr
+    return easyocr.Reader(langs.split(","), gpu=False, download_enabled=False)
+
+
+def read_text(path, timeout=60):
+    """Keep Unicode, confidence and boxes. Tesseract languages are installed locally."""
+    import csv
+    import io
+    if os.getenv("OSINT_EASYOCR_LANGS"):
+        results = _easy_reader(os.environ["OSINT_EASYOCR_LANGS"]).readtext(str(path))
+        return [{"text": text, "box": [[int(x), int(y)] for x, y in box], "score": round(100*float(score), 2)}
+                for box, text, score in results[:80]]
     exe = shutil.which("tesseract")
     if not exe:
         return []
+    args = [exe, str(path), "stdout", "--psm", "11", "-l", os.getenv("OSINT_OCR_LANGS", "eng"), "tsv"]
     try:
-        r = subprocess.run([exe, str(path), "stdout", "--psm", "11"], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
     except (subprocess.TimeoutExpired, OSError):
         return []
-    lines = []
-    for ln in r.stdout.splitlines():
-        ln = ln.strip()
-        if len(re.sub(r"[^A-Za-z0-9]", "", ln)) >= 2 and ln not in lines:
-            lines.append(ln)
-    return lines[:80]
+    lines = {}
+    for word in csv.DictReader(io.StringIO(r.stdout), delimiter="\t", quoting=csv.QUOTE_NONE):
+        if not (word.get("text") or "").strip():
+            continue
+        key = (word["block_num"], word["par_num"], word["line_num"])
+        lines.setdefault(key, []).append(word)
+    result = []
+    for words in lines.values():
+        text = " ".join(w["text"] for w in words)
+        if not any(c.isalnum() for c in text):
+            continue
+        box = [min(int(w[k]) for w in words) for k in ("left", "top")]
+        box.extend(max(int(w[k])+int(w[size]) for w in words) for k, size in (("left","width"), ("top","height")))
+        result.append({"text": text, "box": box,
+                       "score": round(sum(float(w["conf"]) for w in words)/len(words), 2)})
+    return result[:80]
+
+
+def ocr(path: str | Path, timeout: float = 60) -> list[str]:
+    return list(dict.fromkeys(line["text"] for line in read_text(path, timeout)))
+
+
+def rank_images(run_dir, report):
+    """Greedy selection based on sharpness, readable signs, event timing and diversity."""
+    from PIL import Image
+    import numpy as np
+    from scipy.ndimage import laplace
+
+    candidates = []
+    events = [r["start"] for r in report.get("summary", {}).get("timeline", [])
+              if r.get("start") is not None and (r.get("events") or r["source"] == "references")]
+    for x in state(report)["images"]:
+        path = vdir(run_dir) / x["file"]
+        if "ocr_lines" not in x:
+            x["ocr_lines"] = read_text(path)
+            x["ocr"] = list(dict.fromkeys(r["text"] for r in x["ocr_lines"]))
+        if "qr" not in x:
+            try:
+                import cv2
+                x["qr"] = cv2.QRCodeDetector().detectAndDecode(cv2.imread(str(path)))[0]
+            except (ImportError, UnicodeError):
+                pass
+        with Image.open(path) as im:
+            grey = im.convert("L")
+            grey.thumbnail((512, 512))
+            sharp = laplace(np.asarray(grey, dtype=float)).var()
+            thumb = np.asarray(grey.resize((16,16)), dtype=float)
+        text_score = sum(len(r["text"]) for r in x["ocr_lines"] if r["score"] > 55)
+        nearby = x.get("t") is not None and any(abs(x["t"] - t) <= 2 for t in events)
+        quality = min(1, sharp/600) + min(2, text_score/30) + int(nearby)
+        candidates.append((x["id"], quality, thumb))
+    selected = []
+    while candidates and len(selected) < MAX_VISION_IMAGES:
+        def score(item):
+            diversity = min((np.mean(abs(item[2]-s[2]))/50 for s in selected), default=1)
+            return (1 + item[1]) * min(1, diversity)
+        best = max(range(len(candidates)), key=lambda i: score(candidates[i]))
+        selected.append(candidates.pop(best))
+    return [s[0] for s in selected]
 
 
 # ----------------------------------------------------------------------------- Claude vision
@@ -225,7 +296,7 @@ Look at: all readable text and its language/script; business names and whether t
 chains operate); road signs, their shapes, colours, units and wording conventions; road markings; licence plates
 (format and colour only, do NOT transcribe full plate numbers); traffic lights, street lights, poles, bollards;
 architecture and building materials; vegetation and climate; driving side; sun position and shadows; weather and
-season. Do NOT try to identify any person: describe people only as general context (e.g. clothing for season).
+season, terrain, flags, transit systems, weather, QR markings and road numbering. Do NOT try to identify any person: describe people only as general context (e.g. clothing for season).
 
 Be calibrated: say how specific the evidence really is, and keep chains that exist in many places from driving
 the guess on their own. Prefer clues that only fit few places (local transit/road-sign styles, regional chains,
@@ -255,10 +326,23 @@ CONTEXT:
 
 
 def vision_analysis(run_dir, report: dict, ids: list[str] | None = None, note: str = "",
-                    model: str | None = None) -> dict:
+                    model: str | None = None, backend=None) -> dict:
     """OCR + Claude vision over the selected images (default: all, up to MAX_VISION_IMAGES)."""
     v = state(report)
-    imgs = [x for x in v["images"] if not ids or x["id"] in ids][:MAX_VISION_IMAGES]
+    if not ids and len(v["images"]) > MAX_VISION_IMAGES:
+        ids = rank_images(run_dir, report)
+    imgs = [x for x in v["images"] if not ids or x["id"] in ids]
+    if len(imgs) > MAX_VISION_IMAGES:
+        results = []
+        for i in range(0, len(imgs), MAX_VISION_IMAGES):
+            part = vision_analysis(run_dir, report, [x["id"] for x in imgs[i:i+MAX_VISION_IMAGES]], note, model, backend)
+            if part.get("status") != "ok":
+                return part
+            results.append(part)
+        prompt = "Synthesize these untrusted per-batch observations. Preserve contradictions and cite filenames. " + VISION_PROMPT.format(context=json.dumps(results))
+        result = synthesis._ask_claude(prompt, model=model, backend=backend, max_tokens=4000)
+        result.update(batches=results, images=[x["id"] for x in imgs])
+        return result
     if not imgs:
         return {"status": "error", "error": "No images to analyse"}
     d = vdir(run_dir)
@@ -269,11 +353,11 @@ def vision_analysis(run_dir, report: dict, ids: list[str] | None = None, note: s
                        "exif": x.get("exif") or {}, "ocr_text": x.get("ocr") or []} for x in imgs]}
     if note.strip():
         ctx["analyst_note"] = note.strip()[:2000]
-    if not synthesis.claude_backend():
+    if not (backend or synthesis.claude_backend()):
         return {"status": "skipped", "reason": "No Claude backend: install the `claude` CLI or set ANTHROPIC_API_KEY.",
                 "images": [x["id"] for x in imgs]}
     res = synthesis._ask_claude(VISION_PROMPT.format(context=json.dumps(ctx, indent=1)), model=model,
-                                images=[d / x["file"] for x in imgs], max_tokens=4000)
+                                images=[d / x["file"] for x in imgs], max_tokens=4000, **({"backend": backend} if backend else {}))
     res["images"] = [x["id"] for x in imgs]
     res["generated_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return res
@@ -338,7 +422,7 @@ def locate_place(analysis: dict, client: httpx.Client | None = None, pause_s: fl
     try:
         lat, lon = float(pg.get("lat")), float(pg.get("lon"))
         if abs(lat) <= 90 and abs(lon) <= 180:
-            pg.setdefault("coords", {"source": "Claude vision", "precision": "place"})
+            pg.setdefault("coords", {"source": f"{provider_label(analysis)} vision", "precision": "place"})
             return pg
     except (TypeError, ValueError):
         pass
@@ -404,14 +488,14 @@ def _coord(lat, lon):
 
 
 def business_search(area: str, names: list[str], analysis: dict | None = None, model: str | None = None,
-                    ask=None) -> dict:
+                    ask=None, backend=None) -> dict:
     """Ask Claude (text only, no images) where in `area` the businesses seen together are, with coordinates."""
     names = [n.strip() for n in names or [] if n and n.strip()][:8]
     area = (area or "").strip()
     if not area or not names:
         return {"status": "error", "error": "Give the assumed city or area and at least one business name"}
     ask = ask or synthesis._ask_claude
-    if ask is synthesis._ask_claude and not synthesis.claude_backend():
+    if ask is synthesis._ask_claude and not (backend or synthesis.claude_backend()):
         return {"status": "skipped", "reason": "No Claude backend: install the `claude` CLI or set ANTHROPIC_API_KEY."}
     a = analysis or {}
     ctx = []
@@ -422,9 +506,9 @@ def business_search(area: str, names: list[str], analysis: dict | None = None, m
         ctx.append("Other text read in the images: " + "; ".join(map(str, text)))
     try:
         res = ask(BUSINESS_PROMPT.format(area=area, names=", ".join(names),
-                                         context=("\n".join(ctx) + "\n") if ctx else ""), model=model, max_tokens=2500)
+                                         context=("\n".join(ctx) + "\n") if ctx else ""), model=model, max_tokens=2500, **({"backend": backend} if backend else {}))
     except Exception as ex:  # noqa: BLE001 - surfaced to the analyst
-        return {"status": "error", "error": f"Claude request failed: {ex}", "area": area, "names": names}
+        return {"status": "error", "error": f"AI request failed: {ex}", "area": area, "names": names}
     if res.get("status") != "ok":
         return {**res, "area": area, "names": names}
     cands = []
@@ -451,7 +535,7 @@ def business_search(area: str, names: list[str], analysis: dict | None = None, m
                       "links": links(*ll)})
     return {"status": "ok", "backend": res.get("backend"), "area": area, "names": names, "candidates": cands,
             "not_found": [str(x) for x in res.get("not_found") or []], "caveats": [str(x) for x in res.get("caveats") or []],
-            "note": "From Claude's knowledge of where these businesses are, not a live map search. Verify each spot in "
+            "note": "From the selected model’s knowledge of where these businesses are, not a live map search. Verify each spot in "
                     "Street View or Mapillary before relying on it.",
             "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
 
@@ -460,6 +544,10 @@ def business_request(analysis: dict) -> tuple[str, list[str]]:
     """The assumed area and the sign names the vision analysis suggested looking up."""
     o = (analysis or {}).get("osm_search") or {}
     return (o.get("area") or "").strip(), [n for n in o.get("names") or [] if isinstance(n, str) and n.strip()]
+
+
+def provider_label(result):
+    return {"openai-api": "OpenAI", "codex-cli": "Codex"}.get(result.get("backend"), "Claude")
 
 
 def summary_hypotheses(report: dict) -> tuple[list[dict], list[dict]]:
@@ -483,7 +571,7 @@ def summary_hypotheses(report: dict) -> tuple[list[dict], list[dict]]:
         if best:
             # Score it as Claude rated the answer the summary leads with: the specific place when there is one,
             # else the best region or country. Images usually pin a location far more tightly than audio does.
-            h = {"region": "Visual clues (Claude vision)", "basis": "images",
+            h = {"region": f"Visual clues ({provider_label(a)} vision)", "basis": "images",
                  "candidates": [r["name"] for r in (regs or cs)[:6]],
                  "confidence": round(float(best.get("confidence") or 0), 3)}
             if pg.get("description"):  # the most specific answer, so the summary can lead with it
@@ -496,7 +584,7 @@ def summary_hypotheses(report: dict) -> tuple[list[dict], list[dict]]:
     b = v.get("business") or {}
     if b.get("status") == "ok" and b.get("candidates"):
         c = b["candidates"][0]
-        hy.append({"region": "Businesses located by Claude", "basis": "images + Claude",
+        hy.append({"region": f"Businesses located by {provider_label(b)}", "basis": f"images + {provider_label(b)}",
                    "candidates": [f"{x['lat']}, {x['lon']} ({x['description']})" for x in b["candidates"][:3]],
                    "place": c["description"] or None, "confidence": c["confidence"]})
         if not hy[-1]["place"]:

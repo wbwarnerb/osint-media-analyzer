@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from ..providers import Provider
 from .. import __version__, synthesis, visuals
 from ..detectors import adsb as adsb_mod
 from ..detectors import bioacoustics as bio_mod
@@ -182,7 +183,8 @@ async def api_analyze(
     lat: str = Form(""), lon: str = Form(""), radius_km: str = Form("40"),
     adsb: bool = Form(False), species: str = Form(""), month: str = Form(""),
     recorded_at: str = Form(""), whisper_model: str = Form("base"), language: str = Form(""),
-    use_birdnet: bool = Form(True), gbif: bool = Form(True), claude: bool = Form(False),
+    use_birdnet: bool = Form(True), gbif: bool = Form(True), claude: bool = Form(False), ai_backend: Provider = Form("claude"),
+    verify_birds: bool = Form(False), local_translation: bool = Form(False), diarize: bool = Form(False), multilingual: bool = Form(False), enhance: bool = Form(False),
     start_s: str = Form(""), duration_s: str = Form(""),
     enf_match: bool = Form(True), enf_from: str = Form(""), enf_to: str = Form(""),
 ):
@@ -192,6 +194,12 @@ async def api_analyze(
         raise HTTPException(415, f"Unsupported file type '{ext or name}'. Allowed: {', '.join(sorted(ALLOWED_EXT))}")
     opts = _opts(detectors, lat, lon, radius_km, adsb, species, month, recorded_at, whisper_model, language,
                  use_birdnet, gbif, claude, start_s, duration_s, enf_match, enf_from, enf_to)
+    opts.ai_backend = ai_backend
+    opts.verify_birds = verify_birds
+    opts.local_translation = local_translation
+    opts.diarize = diarize
+    opts.multilingual = multilingual
+    opts.enhance = enhance
     jdir = _new_run_dir()
     src = jdir / ("input_" + re.sub(r"[^A-Za-z0-9._-]", "_", name)[:120])
     try:
@@ -217,7 +225,8 @@ async def api_analyze_url(
     lat: str = Form(""), lon: str = Form(""), radius_km: str = Form("40"),
     adsb: bool = Form(False), species: str = Form(""), month: str = Form(""),
     recorded_at: str = Form(""), whisper_model: str = Form("base"), language: str = Form(""),
-    use_birdnet: bool = Form(True), gbif: bool = Form(True), claude: bool = Form(False),
+    use_birdnet: bool = Form(True), gbif: bool = Form(True), claude: bool = Form(False), ai_backend: Provider = Form("claude"),
+    verify_birds: bool = Form(False), local_translation: bool = Form(False), diarize: bool = Form(False), multilingual: bool = Form(False), enhance: bool = Form(False),
     start_s: str = Form(""), duration_s: str = Form(""),
     enf_match: bool = Form(True), enf_from: str = Form(""), enf_to: str = Form(""),
 ):
@@ -227,6 +236,12 @@ async def api_analyze_url(
         raise HTTPException(400, str(e))
     opts = _opts(detectors, lat, lon, radius_km, adsb, species, month, recorded_at, whisper_model, language,
                  use_birdnet, gbif, claude, start_s, duration_s, enf_match, enf_from, enf_to)
+    opts.ai_backend = ai_backend
+    opts.verify_birds = verify_birds
+    opts.local_translation = local_translation
+    opts.diarize = diarize
+    opts.multilingual = multilingual
+    opts.enhance = enhance
     jdir = _new_run_dir()
     if enf_reference is not None and enf_reference.filename:
         ref = jdir / "enf_reference.csv"
@@ -395,32 +410,33 @@ def api_adsb(req: AdsbReq):
     res = adsb_mod.analyze(events, req.lat, req.lon, req.radius_km, when=req.time, recording_start=rec)
     if job and job.get("report"):
         job["report"]["detectors"]["adsb"] = res
+        job["report"]["summary"] = synthesis.heuristic_summary(job["report"])
         _persist(job)
     return res
 
 
 @app.post("/api/runs/{run_id}/claude")
-def api_claude(run_id: str, model: str | None = None):
+def api_claude(run_id: str, model: str | None = None, provider: Provider = "claude"):
     """Run (or re-run) Claude synthesis on a finished run; the answer is saved into report.json."""
     j = _job(run_id)
     if not j.get("report"):
         raise HTTPException(409, "run not finished")
-    if not synthesis.claude_backend():
+    if provider == "claude" and not synthesis.claude_backend():
         res = {"status": "skipped",
                "reason": "No Claude backend: install the claude CLI or set ANTHROPIC_API_KEY."}
     else:
         try:
-            res = synthesis.claude_synthesis(j["report"], model=model)
+            res = synthesis.claude_synthesis(j["report"], model=model, **({"backend": provider} if provider != "claude" else {}))
         except Exception as e:
             res = {"status": "error", "error": str(e)}
-    j["report"]["claude"] = res
     if res.get("status") == "ok":
+        j["report"]["claude"] = res
         _persist(j)
     return res
 
 
 @app.post("/api/runs/{run_id}/translate")
-def api_translate(run_id: str, model: str | None = None):
+def api_translate(run_id: str, model: str | None = None, provider: Provider = "claude"):
     """Translate a non-English transcript to English, segment by segment; saved into report.json."""
     j = _job(run_id)
     if not j.get("report"):
@@ -429,7 +445,7 @@ def api_translate(run_id: str, model: str | None = None):
     if not synthesis.needs_translation(sp):
         raise HTTPException(409, "No non-English transcript to translate")
     try:
-        res = synthesis.translate_segments(sp["segments"], sp.get("language"), model=model)
+        res = synthesis.translate_segments(sp["segments"], sp.get("language"), model=model, **({"backend": provider} if provider != "claude" else {}))
     except Exception as e:
         res = {"status": "error", "error": str(e)}
     if res.get("status") == "ok":
@@ -450,6 +466,8 @@ def _vis_job(run_id: str) -> dict:
 
 
 def _vis_save(j: dict) -> dict:
+    if j["report"].get("claude"):
+        j["report"]["claude"]["stale"] = True
     j["report"]["summary"] = synthesis.heuristic_summary(j["report"])
     _persist(j)
     return {"visuals": j["report"]["visuals"], "summary": j["report"]["summary"]}
@@ -538,7 +556,8 @@ def api_vis_frames(run_id: str, req: FramesReq):
     tmp = visuals.tmpdir()
     try:
         frames = visuals.extract_frames(video, tmp, every_s=req.every_s, times=[t + off for t in req.times],
-                                        scene=req.scene, max_frames=req.max_frames)
+                                        scene=req.scene, max_frames=req.max_frames, start_s=off,
+                                        duration_s=(src.get("clip") or {}).get("duration_s"))
         if not frames:
             raise HTTPException(422, "No frames could be extracted (check the times are inside the video)")
         added = [visuals.add_image(j["dir"], j["report"], p, f"{Path(video).name} @ {t:.2f}s", source="frame",
@@ -571,17 +590,24 @@ def api_vis_image(run_id: str, name: str):
     return FileResponse(p, media_type="image/jpeg")
 
 
+@app.post("/api/runs/{run_id}/visuals/rank")
+def rank_visuals(run_id: str):
+    j = _vis_job(run_id)
+    selected = visuals.rank_images(j["dir"], j["report"])
+    return {**_vis_save(j), "selected": selected}
+
+
 class VisAnalyzeReq(BaseModel):
     ids: list[str] = []
     note: str = ""
 
 
 @app.post("/api/runs/{run_id}/visuals/analyze")
-def api_vis_analyze(run_id: str, req: VisAnalyzeReq, model: str | None = None):
+def api_vis_analyze(run_id: str, req: VisAnalyzeReq, model: str | None = None, provider: Provider = "claude"):
     """OCR + Claude vision clue extraction over the selected images."""
     j = _vis_job(run_id)
     try:
-        res = visuals.vision_analysis(j["dir"], j["report"], ids=req.ids, note=req.note, model=model)
+        res = visuals.vision_analysis(j["dir"], j["report"], ids=req.ids, note=req.note, model=model, **({"backend": provider} if provider != "claude" else {}))
     except Exception as e:
         res = {"status": "error", "error": str(e)}
     v = visuals.state(j["report"])
@@ -592,7 +618,7 @@ def api_vis_analyze(run_id: str, req: VisAnalyzeReq, model: str | None = None):
         v.pop("osm", None)
         area, names = visuals.business_request(res)
         if area and names:  # where in that city the businesses on the signs are, straight into the report
-            v["business"] = visuals.business_search(area, names, analysis=res, model=model)
+            v["business"] = visuals.business_search(area, names, analysis=res, model=model, **({"backend": provider} if provider != "claude" else {}))
         else:
             v.pop("business", None)
     out = _vis_save(j)
@@ -620,11 +646,11 @@ class BusinessReq(BaseModel):
 
 
 @app.post("/api/runs/{run_id}/visuals/businesses")
-def api_vis_businesses(run_id: str, req: BusinessReq, model: str | None = None):
+def api_vis_businesses(run_id: str, req: BusinessReq, model: str | None = None, provider: Provider = "claude"):
     """Ask Claude where in the assumed area the businesses seen together are (text only, no images)."""
     j = _vis_job(run_id)
     a = (visuals.state(j["report"]) or {}).get("analysis") or {}
-    res = visuals.business_search(req.area, req.names, analysis=a if a.get("status") == "ok" else None, model=model)
+    res = visuals.business_search(req.area, req.names, analysis=a if a.get("status") == "ok" else None, model=model, **({"backend": provider} if provider != "claude" else {}))
     visuals.state(j["report"])["business"] = res
     out = _vis_save(j)
     out["result"] = res
@@ -655,20 +681,22 @@ def api_bio_review(run_id: str, req: BioReviewReq):
     bio["review"] = bio_mod.review(bio, req.dismissed, month=req.month)
     if bio.get("judgement"):
         bio["judgement"]["stale"] = True  # based on the previous species list
+    if j["report"].get("claude"):
+        j["report"]["claude"]["stale"] = True
     j["report"]["summary"] = synthesis.heuristic_summary(j["report"])
     _persist(j)
     return {"review": bio["review"], "summary": j["report"]["summary"], "judgement": bio.get("judgement")}
 
 
 @app.post("/api/runs/{run_id}/bio-judgement")
-def api_bio_judgement(run_id: str, model: str | None = None):
+def api_bio_judgement(run_id: str, model: str | None = None, provider: Provider = "claude"):
     """Ask Claude where the kept species place the recording; saved into report.json."""
     j = _job(run_id)
     bio = _bio(j)
-    if not synthesis.claude_backend():
+    if provider == "claude" and not synthesis.claude_backend():
         return {"status": "skipped", "reason": "No Claude backend: install the claude CLI or set ANTHROPIC_API_KEY."}
     try:
-        res = synthesis.species_judgement(j["report"], model=model)
+        res = synthesis.species_judgement(j["report"], model=model, **({"backend": provider} if provider != "claude" else {}))
     except Exception as e:
         res = {"status": "error", "error": str(e)}
     if res.get("status") == "ok":

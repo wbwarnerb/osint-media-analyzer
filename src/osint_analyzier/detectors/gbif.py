@@ -116,7 +116,7 @@ def match_species(name: str, client: httpx.Client | None = None) -> dict:
     return out
 
 
-def country_facets(usage_key: int, month: int | None = None, limit: int = 40,
+def country_facets(usage_key: int, month: int | None = None, limit: int = 300,
                    client: httpx.Client | None = None) -> list[dict]:
     cache = _cache()
     key = f"facet:{usage_key}:{month}:{limit}"
@@ -149,13 +149,13 @@ def species_range(name: str, month: int | None = None) -> dict:
     if not m.get("usageKey") or m.get("matchType") == "NONE":
         return {"species": name, "status": "not_found", "match": m}
     facets = country_facets(m["usageKey"], month=month)
-    return {"species": name, "status": "ok", "match": m, "countries": facets[:25]}
+    return {"species": name, "status": "ok", "match": m, "countries": facets}
 
 
 def combine_ranges(ranges: list[dict], weights: dict[str, float] | None = None) -> list[dict]:
     """Score countries where many of the detected species co-occur.
 
-    score = sum over species of (weight * share), plus a bonus for the number of species present.
+    Downweight widespread species and limit reporting volume to a tie-breaking contribution.
     """
     agg = defaultdict(lambda: {"score": 0.0, "species": []})
     n = 0
@@ -166,14 +166,14 @@ def combine_ranges(ranges: list[dict], weights: dict[str, float] | None = None) 
         w = (weights or {}).get(rg["species"], 1.0)
         for c in rg["countries"]:
             a = agg[c["country"]]
-            a["score"] += w * c["share"]
+            a["score"] += w * (0.8 + 0.2 * c["share"]) / max(1, len(rg["countries"])) ** .5
             a["species"].append(rg["species"])
     out = []
     for country, a in agg.items():
         cover = len(a["species"]) / max(n, 1)
         out.append({"country": country, "species_present": len(a["species"]), "coverage": round(cover, 3),
-                    "score": round(a["score"] + cover, 4), "species": a["species"]})
-    out.sort(key=lambda x: (x["coverage"], x["score"]), reverse=True)
+                    "score": round(a["score"], 4), "species": a["species"]})
+    out.sort(key=lambda x: (x["score"], x["coverage"]), reverse=True)
     return out[:20]
 
 

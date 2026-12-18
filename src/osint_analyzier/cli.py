@@ -21,13 +21,13 @@ def _echo_summary(report: dict):
                     f"uploaded {src.get('upload_date')} · {src.get('webpage_url')}", fg="bright_black")
     click.secho(f"\n== {report['input']['file']}  ({report['input']['duration_s']} s @ {report['input']['sample_rate']} Hz)",
                 bold=True)
-    for name in ("enf", "aircraft", "adsb", "tones", "bioacoustics", "speech"):
+    for name in (*DETECTORS, "adsb", "flicker", "speech_retry"):
         if name in d:
             body = d[name] or {}
             st = body.get("status", "?")
             color = "green" if st == "ok" else ("yellow" if st in ("not_installed", "skipped") else "red")
             click.secho(f"[{name}] {st}", fg=color, bold=True)
-            msg = body.get("interpretation") or body.get("error") or body.get("install_hint") or body.get("note")
+            msg = body.get("interpretation") or body.get("error") or body.get("install_hint") or body.get("reason") or body.get("note")
             if msg:
                 click.echo("   " + str(msg))
             if name == "enf" and body.get("grid_match"):
@@ -39,11 +39,11 @@ def _echo_summary(report: dict):
     cl = report.get("claude")
     if cl:
         if cl.get("hypotheses"):
-            click.secho("\nClaude hypotheses:", fg="magenta", bold=True)
+            click.secho("\nAI hypotheses:", fg="magenta", bold=True)
             for h in cl["hypotheses"]:
                 click.echo(f"  {h.get('rank')}. {h.get('location')} (conf {h.get('confidence')}): {h.get('reasoning')}")
         else:
-            click.echo(f"\nClaude: {cl.get('status')} {cl.get('reason') or cl.get('error') or cl.get('raw', '')[:300]}")
+            click.echo(f"\nAI: {cl.get('status')} {cl.get('reason') or cl.get('error') or cl.get('raw', '')[:300]}")
     if report.get("errors"):
         click.secho(f"\nDetector errors: {report['errors']}", fg="red")
 
@@ -89,7 +89,7 @@ def main():
               "(default: runs/<name>-<timestamp>).")
 @click.option("--detectors", default=",".join(DETECTORS), show_default=True, help="Comma-separated subset.")
 @click.option("--sr", default=32000, show_default=True, help="Extraction sample rate (Hz).")
-@click.option("--lat", type=float, help="Candidate latitude (BirdNET filter + ADS-B lookup).")
+@click.option("--lat", type=float, help="Candidate latitude (ADS-B and optional BirdNET verification).")
 @click.option("--lon", type=float, help="Candidate longitude.")
 @click.option("--radius-km", default=40.0, show_default=True)
 @click.option("--adsb/--no-adsb", default=False, help="Query airplanes.live/OpenSky near --lat/--lon.")
@@ -111,12 +111,18 @@ def main():
 @click.option("--enf-from", help="Start of the date range to search (YYYY-MM-DD or ISO time, UTC). "
               "Default: 30 days before the upload date, or ±2 days around the file's recording time.")
 @click.option("--enf-to", help="End of the date range to search (inclusive day, UTC).")
-@click.option("--claude", is_flag=True, help="Send structured findings (never audio) to Claude for ranked hypotheses.")
-@click.option("--claude-model", help="Override Claude model id.")
+@click.option("--verify-birds", is_flag=True, help="Filter BirdNET by candidate coordinates (verification only)")
+@click.option("--local-translation", is_flag=True, help="Translate speech to English locally")
+@click.option("--diarize", is_flag=True, help="Separate speakers (local pyannote model)")
+@click.option("--multilingual", is_flag=True, help="Detect language changes")
+@click.option("--enhance", is_flag=True, help="Extract enhanced and stereo tracks and retry speech")
+@click.option("--ai-backend", type=click.Choice(["claude", "openai", "codex"]), default="claude")
+@click.option("--claude", "--ai", is_flag=True, help="Send structured findings (never audio) to the selected AI for ranked hypotheses.")
+@click.option("--claude-model", "--ai-model", help="Override AI model id.")
 @click.option("--quiet", is_flag=True)
 def analyze(media, url, start_s, duration_s, out_json, out_html, out_pdf, work_dir, detectors, sr, lat, lon, radius_km, adsb, adsb_time, recorded_at,
             species, month, no_birdnet, no_gbif, whisper_model, language, offline, enf_reference, enf_match,
-            enf_grids, enf_from, enf_to, claude, claude_model, quiet):
+            enf_grids, enf_from, enf_to, claude, claude_model, ai_backend, verify_birds, local_translation, diarize, multilingual, enhance, quiet):
     """Analyse a video or audio file for geolocation clues."""
     if bool(media) == bool(url):
         raise click.UsageError("Give exactly one input: a MEDIA file path or --url <YouTube or Instagram link>.")
@@ -142,7 +148,8 @@ def analyze(media, url, start_s, duration_s, out_json, out_html, out_pdf, work_d
                    radius_km=radius_km, adsb=adsb, adsb_time=adsb_time, recording_start=rec, species=list(species),
                    month=month, use_birdnet=not no_birdnet, gbif=not no_gbif, whisper_model=whisper_model,
                    language=language, allow_model_download=not offline, enf_reference_csv=enf_reference,
-                   claude=claude, claude_model=claude_model, start_s=start_s, duration_s=duration_s,
+                   verify_birds=verify_birds, local_translation=local_translation, diarize=diarize, multilingual=multilingual, enhance=enhance,
+                   ai_backend=ai_backend, claude=claude, claude_model=claude_model, start_s=start_s, duration_s=duration_s,
                    enf_grid_match=enf_match, enf_grids=list(enf_grids), enf_from=_parse_day(enf_from),
                    enf_to=_parse_day(enf_to, end=True))
     if bool(opts.enf_from) != bool(opts.enf_to):
@@ -217,6 +224,9 @@ def doctor():
     click.echo(f"GBIF lookup    {ok(True)}  (network)")
     bn_hint = "" if caps["birdnet"] else "uv pip install -e '.[birdnet]'"
     sp_hint = caps["speech_backend"] or "uv pip install -e '.[speech]'"
+    click.echo(f"YAMNet         {ok(caps['yamnet'])}")
+    for name in ("openai", "codex"):
+        click.echo(f"{name:14} {ok(caps['providers'][name]['ready'])}")
     cl = caps["claude"]
     cl_hint = (("via ANTHROPIC_API_KEY" if cl["backend"] == "api" else f"via claude CLI ({cl['detail']})")
                if cl["ready"] else "install the claude CLI or: export ANTHROPIC_API_KEY=...")

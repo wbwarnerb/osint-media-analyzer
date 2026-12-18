@@ -24,8 +24,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-speech = ["faster-whisper>=1.0"]
+speech = ["faster-whisper>=1.2.1"]
 birdnet = ["birdnetlib>=0.17", "audioread>=3.0", "pydub>=0.25", "librosa>=0.10", "resampy>=0.4", "tflite-runtime>=2.14; platform_system=='Linux'", "tensorflow>=2.16; platform_system=='Darwin'"]
+environment = ["tensorflow>=2.16"]
+speakers = ["pyannote.audio>=4"]
+places = ["spacy>=3.8", "phonenumbers>=8"]
+ocr = ["easyocr>=1.7"]
+vision = ["opencv-python-headless>=4.9"]
 dev = ["pytest>=8", "pytest-timeout>=2.3"]
 all = ["osint-analyzier[speech,birdnet]"]
 

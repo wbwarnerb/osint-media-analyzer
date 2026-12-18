@@ -277,3 +277,11 @@ textarea{background:var(--input);border:1px solid var(--line);color:var(--fg);bo
 .transport{display:inline-flex;align-items:center;gap:.5rem;margin-right:.4rem}
 .playbtn.sm{width:34px;height:34px;font-size:12px}
 #miniclock{min-width:7.5em;color:var(--muted)}
+
+header .field{flex-direction:row;align-items:center;gap:.5rem}
+#providerstatus{color:var(--warn)}
+#providerstatus:empty{display:none}
+#timelinecard input{width:100%;margin:.5rem 0}
+#timelinecard th{position:sticky;top:0;background:var(--card)}
+@media(max-width:1000px){header{flex-wrap:wrap;gap:.5rem}.brand small{display:none}}
+@media(max-width:660px){header{position:static;padding:.75rem}header .field{order:3;flex-wrap:wrap}.capsbox{margin-left:0}}

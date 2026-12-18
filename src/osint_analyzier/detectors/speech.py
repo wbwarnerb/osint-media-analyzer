@@ -10,6 +10,8 @@ import os
 import re
 from collections import Counter
 
+from . import places, listening
+
 INSTALL_HINT = ("Speech transcription is optional. Enable it with:  uv pip install -e '.[speech]'  then "
                 "pre-download weights with:  osint-analyzier setup-models --whisper base")
 
@@ -37,7 +39,7 @@ CURRENCIES = [
     (r"\brand\b(?=\s|$)", "rand (South Africa)"), (r"\bfrancs?\b", "franc (Switzerland/West-Central Africa)"),
     (r"\broubles?\b|\brubles?\b", "ruble (Russia/Belarus)"), (r"\bhryvnias?\b", "hryvnia (Ukraine)"),
     (r"\bzloty\b|\bzłoty\b", "złoty (Poland)"), (r"\bkronor\b|\bkroner\b|\bkrona\b|\bkrone\b", "krona/krone (Nordics)"),
-    (r"\bwon\b(?=\s+\d|\s*$)", "won (Korea)"), (r"\bbaht\b", "baht (Thailand)"), (r"\bdirhams?\b", "dirham (UAE/Morocco)"),
+    (r"₩\s*\d+|\b\d+\s+won\b", "won (Korea)"), (r"\bbaht\b", "baht (Thailand)"), (r"\bdirhams?\b", "dirham (UAE/Morocco)"),
     (r"\briyals?\b", "riyal (Saudi Arabia/Qatar/Oman/Iran)"), (r"\bshekels?\b", "shekel (Israel)"),
     (r"\bnaira\b", "naira (Nigeria)"), (r"\bshillings?\b", "shilling (Kenya/Uganda/Tanzania)"),
     (r"\blira\b", "lira (Turkey)"),
@@ -52,7 +54,7 @@ REGIONAL_TERMS = {
     r"\bmate\b": "UK/Ireland/Australia/NZ", r"\bbloody\b": "UK/Australia/NZ", r"\bcheers\b": "UK/Ireland/Commonwealth",
     r"\bloo\b|\bbrolly\b|\bknackered\b|\bchuffed\b|\bgobsmacked\b|\binnit\b": "United Kingdom",
     r"\bwee\b|\baye\b|\bdinnae\b|\bken\b(?= what)": "Scotland / N. Ireland", r"\bgrand\b(?= so)|\bcraic\b|\beejit\b": "Ireland",
-    r"\bbraai\b|\bhowzit\b|\bjust now\b|\brobot\b(?= at the)": "South Africa", r"\blakh\b|\bcrore\b|\bprepone\b|\bdo the needful\b": "India",
+    r"\bbraai\b|\bhowzit\b|\brobot\b(?= at the)": "South Africa", r"\blakh\b|\bcrore\b|\bprepone\b|\bdo the needful\b": "India",
     r"\blah\b|\bleh\b|\bshiok\b": "Singapore/Malaysia", r"\bwagwan\b|\bbredren\b": "Jamaica / London",
     r"\bmotorway\b|\bpetrol\b|\blorry\b|\bqueue\b|\bpostcode\b": "UK/Commonwealth usage",
     r"\bfreeway\b|\bgas station\b|\bzip ?code\b|\bsidewalk\b|\bparking lot\b": "US usage",
@@ -91,7 +93,7 @@ US_STATES = ["Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado
              "North Dakota", "Ohio", "Oklahoma", "Oregon", "Pennsylvania", "Rhode Island", "South Carolina",
              "South Dakota", "Tennessee", "Texas", "Utah", "Vermont", "Virginia", "Washington", "West Virginia",
              "Wisconsin", "Wyoming"]
-CITIES = ["London", "Paris", "Berlin", "Madrid", "Rome", "Amsterdam", "Dublin", "Lisbon", "Vienna", "Prague",
+CITIES = ["東京駅", "Louvre", "London", "Paris", "Berlin", "Madrid", "Rome", "Amsterdam", "Dublin", "Lisbon", "Vienna", "Prague",
           "Warsaw", "Moscow", "Kyiv", "Kiev", "Istanbul", "Dubai", "Cairo", "Lagos", "Nairobi", "Johannesburg",
           "Cape Town", "Mumbai", "Delhi", "Bangalore", "Karachi", "Dhaka", "Beijing", "Shanghai", "Hong Kong",
           "Tokyo", "Osaka", "Seoul", "Bangkok", "Manila", "Jakarta", "Singapore", "Sydney", "Melbourne",
@@ -104,7 +106,7 @@ CITIES = ["London", "Paris", "Berlin", "Madrid", "Rome", "Amsterdam", "Dublin", 
           "Barcelona", "Milan", "Naples", "Athens", "Stockholm", "Oslo", "Copenhagen", "Helsinki", "Brussels",
           "Zurich", "Geneva", "Tel Aviv", "Jerusalem", "Tehran", "Baghdad", "Riyadh", "Doha"]
 CONTEXT_PLACE = re.compile(r"\b(?:in|at|from|near|to|visiting|downtown|outside)\s+((?:[A-Z][a-zA-Z'\-]+)(?:\s+[A-Z][a-zA-Z'\-]+){0,2})")
-STOP = {"I", "The", "A", "We", "You", "He", "She", "They", "It", "This", "That", "Monday", "Tuesday",
+STOP = {"Platform", "Gate", "Terminal", "Track", "Station", "Airport", "I", "The", "A", "We", "You", "He", "She", "They", "It", "This", "That", "Monday", "Tuesday",
         "Wednesday", "Thursday", "Friday", "Saturday", "Sunday", "January", "February", "March", "April", "May",
         "June", "July", "August", "September", "October", "November", "December", "God", "Christmas"}
 
@@ -115,15 +117,22 @@ def extract_clues(text: str) -> dict:
         return clues
     lower = text.lower()
     found = Counter()
-    for name in COUNTRIES + US_STATES + CITIES:
-        for _ in re.finditer(rf"\b{re.escape(name)}\b", text):
+    roles = {}
+    for name in dict.fromkeys(COUNTRIES + US_STATES + CITIES):
+        pattern = re.escape(name) if name == "東京駅" else rf"\b{re.escape(name)}\b"
+        for m in re.finditer(pattern, text, re.I):
+            if name in ("Turkey", "Reading", "Nice", "Jordan", "Georgia") and m.group().islower():
+                continue
+            roles.setdefault(name, set()).add(places.role(text[:m.start()]))
             found[name] += 1
     for m in CONTEXT_PLACE.finditer(text):
         cand = m.group(1).strip()
-        if cand.split()[0] not in STOP and cand not in found:
+        if cand.split()[0] not in STOP and cand.casefold() not in {n.casefold() for n in found}:
+            roles[cand] = {places.role(text[:m.start(1)])}
             found[cand] += 1
     kinds = {**{c: "country" for c in COUNTRIES}, **{s: "US state" for s in US_STATES}, **{c: "city" for c in CITIES}}
-    clues["places"] = [{"name": n, "count": c, "kind": kinds.get(n, "contextual mention")} for n, c in found.most_common(25)]
+    kinds.update({"Georgia": "country or US state", "New York": "city or US state", "Singapore": "city-state", "Louvre": "landmark", "東京駅": "station"})
+    clues["places"] = [{"name": n, "roles": sorted(roles.get(n, [])), "count": c, "kind": kinds.get(n, "contextual mention")} for n, c in found.most_common(25)]
     for pat, label in CURRENCIES:
         hits = re.findall(pat, text, flags=re.I)
         if hits:
@@ -150,7 +159,7 @@ def backend_available() -> str | None:
     return None
 
 
-def transcribe(wav_path, model_size="base", language=None, allow_download=True) -> dict:
+def transcribe(wav_path, model_size="base", language=None, allow_download=True, local_translation=False, multilingual=False) -> dict:
     backend = backend_available()
     if backend == "faster-whisper":
         from faster_whisper import WhisperModel  # type: ignore
@@ -164,13 +173,37 @@ def transcribe(wav_path, model_size="base", language=None, allow_download=True) 
 
         y, sr = load_wav(wav_path)
         y, _ = decimate_to(y, sr, 16000)
-        segs, info = model.transcribe(y, language=language, vad_filter=True, beam_size=5)
-        segments = [{"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip()} for s in segs]
-        return {"backend": backend, "model": model_size, "language": info.language,
-                "language_probability": round(float(info.language_probability), 4), "segments": segments}
+        segs, info = model.transcribe(y, language=language, vad_filter=True, beam_size=5,
+                                      word_timestamps=True, multilingual=multilingual and not language)
+        segments = [{"start": round(s.start, 2), "end": round(s.end, 2), "text": s.text.strip(),
+                     "avg_logprob": round(s.avg_logprob, 4), "no_speech_prob": round(s.no_speech_prob, 4),
+                     "words": [{"start": round(w.start, 2), "end": round(w.end, 2),
+                                "word": w.word, "probability": round(w.probability, 4)} for w in s.words or []]}
+                    for s in segs if s.text.strip()]
+        result = {"backend": backend, "model": model_size, "language": info.language if segments else None,
+                  "language_probability": round(float(info.language_probability), 4) if segments and not language else None,
+                  "forced_language": language, "segments": segments}
+        if multilingual and not language:
+            for seg in segments:
+                if seg["end"] - seg["start"] >= 2:
+                    sample = y[int(seg["start"]*16000):int(seg["end"]*16000)]
+                    code, prob, _ = model.detect_language(audio=sample)
+                    seg.update(language=code, language_probability=round(float(prob), 4))
+        if local_translation and segments and (info.language != "en" or multilingual):
+            try:
+                result["translation"] = listening.translate(model, y, info.language, segments)
+            except Exception as exc:
+                result["translation"] = {"status": "error", "error": str(exc)}
+        return result
     if backend == "openai-whisper":
         import whisper  # type: ignore
 
+        if not allow_download:
+            from pathlib import Path
+            path = Path(os.getenv("XDG_CACHE_HOME", Path.home() / ".cache")) / "whisper" / Path(whisper._MODELS[model_size]).name
+            if not path.is_file():
+                raise RuntimeError("Whisper weights missing in offline mode")
+            model_size = str(path)
         model = whisper.load_model(model_size)
         r = model.transcribe(str(wav_path), language=language, fp16=False)
         segments = [{"start": round(s["start"], 2), "end": round(s["end"], 2), "text": s["text"].strip()}
@@ -180,14 +213,15 @@ def transcribe(wav_path, model_size="base", language=None, allow_download=True) 
     raise RuntimeError("No transcription backend installed")
 
 
-def analyze(wav_path, model_size="base", language=None, allow_download=True, transcript_text=None) -> dict:
+def analyze(wav_path, model_size="base", language=None, allow_download=True, transcript_text=None, local_translation=False, diarize=False, multilingual=False) -> dict:
     out = {"status": "ok", "backend": backend_available()}
     if transcript_text is None:
         if not out["backend"]:
             return {"status": "not_installed", "backend": None, "install_hint": INSTALL_HINT,
                     "clues": extract_clues(""), "interpretation": "Transcription backend not installed."}
         try:
-            out.update(transcribe(wav_path, model_size=model_size, language=language, allow_download=allow_download))
+            out.update(transcribe(wav_path, model_size=model_size, language=language, allow_download=allow_download,
+                                  local_translation=local_translation, multilingual=multilingual))
         except Exception as e:
             return {"status": "error", "backend": out["backend"], "error": str(e),
                     "hint": "Model weights may not be downloaded yet: run `osint-analyzier setup-models --whisper "
@@ -197,8 +231,22 @@ def analyze(wav_path, model_size="base", language=None, allow_download=True, tra
         text = transcript_text
         out.update(backend="provided-text", segments=[{"start": 0, "end": 0, "text": text}], language=language,
                    language_probability=None)
+    if not text.strip():
+        out.update(language=None, language_probability=None)
+    if diarize and out["segments"]:
+        try:
+            out["speakers"] = listening.speakers(wav_path, out["segments"])
+        except Exception as exc:
+            out["diarization_error"] = str(exc)
+    for segment in out["segments"]:
+        try:
+            places.enrich(segment)
+        except Exception as exc:
+            out["place_error"] = str(exc)
     out["transcript"] = text
     out["clues"] = extract_clues(text)
+    if out.get("translation", {}).get("status") == "ok":
+        out["translation"]["clues"] = extract_clues(" ".join(out["translation"]["segments"]))
     lang = out.get("language")
     out["language_regions"] = LANGUAGE_REGIONS.get(lang) if lang else None
     bits = []

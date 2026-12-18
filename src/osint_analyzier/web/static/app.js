@@ -11,7 +11,11 @@ let CAPS = null;
 let FILE = null, TAB = "file", RUN = null, REPORT = null, CURRENT = null, POLL = null;
 const view = { s: 1, x: 0, y: 0 };
 
+const provider = () => $("#provider").value;
+$("#provider").addEventListener("change", loadCaps);
 async function api(path, opts) {
+  if (opts?.method === "POST" && /\/(claude|translate|bio-judgement|visuals\/(analyze|businesses))$/.test(path))
+    path += "?provider=" + encodeURIComponent(provider());
   const r = await fetch(path, opts);
   if (!r.ok) {
     let msg = await r.text();
@@ -29,20 +33,25 @@ async function loadCaps() {
     const c = await api("/api/capabilities");
     CAPS = c;
     const pill = (label, ok, warn) => `<span class="pill ${ok ? "ok" : warn ? "warn" : "bad"}">${esc(label)}</span>`;
-    const cl = c.claude || {};
+    const cl = c.providers[provider()];
     $("#caps").innerHTML = [
       pill("ffmpeg", c.ffmpeg),
       pill(c.yt_dlp && c.yt_dlp.installed ? `yt-dlp ${c.yt_dlp.version}` : "yt-dlp (missing)", c.yt_dlp && c.yt_dlp.installed),
       pill("ENF", true), pill("Aircraft/ADS-B", true),
       pill(c.birdnet ? "BirdNET" : "BirdNET (fallback)", c.birdnet, true),
       pill(c.speech_backend ? `Whisper: ${c.speech_backend}` : "Whisper (not installed)", !!c.speech_backend, true),
-      pill(cl.ready ? `Claude: ${cl.backend === "cli" ? "CLI" : "API"} ready` : "Claude (not available)", !!cl.ready, true),
+      pill("YAMNet", c.yamnet, true),
+      pill(provider() + (cl.ready ? " configured" : " unavailable"), !!cl.ready, true),
     ].join("");
     const pills = $$("#caps .pill"), bad = pills.filter((x) => x.classList.contains("bad")).length, warn = pills.filter((x) => x.classList.contains("warn")).length;
     const ready = pills.length - bad - warn;
     $(".capsbox").className = "capsbox " + (bad ? "bad" : warn ? "warn" : "ok");
     $("#capstext").textContent = `${ready} of ${pills.length} tools ready`;
-    if (!cl.ready) { $("#claude").disabled = true; $("#claude").checked = false; $("#claudebtn").disabled = true; $("#claudebtn").title = "Install the claude CLI or set ANTHROPIC_API_KEY"; }
+    $("#claude").disabled = $("#claudebtn").disabled = !cl.ready;
+    if (!cl.ready) $("#claude").checked = false;
+    $("#providerstatus").textContent = cl.ready ? "" : ({openai:"Set OPENAI_API_KEY", codex:"Install Codex CLI and sign in", claude:"Install Claude CLI or set ANTHROPIC_API_KEY"})[provider()];
+    $("#claudebtn").title = cl.ready ? "" : "Configure the selected backend first";
+    if (!$("#review").hidden && REPORT) drawReview();
     if (!(c.yt_dlp && c.yt_dlp.installed)) $(".srccard[data-tab=yt]").title = "yt-dlp is not installed (uv pip install yt-dlp)";
   } catch (e) { $("#caps").innerHTML = '<span class="pill bad">backend unreachable</span>'; $(".capsbox").className = "capsbox bad"; $("#capstext").textContent = "Backend unreachable"; }
 }
@@ -100,7 +109,7 @@ function updateSummary() {
     const dets = $$("input[name=det]:checked").map((x) => x.value);
     const fr = frameRequest();
     out.push(li("Frames", FMODE === "none" ? "None" : fr ? `${$$("#framemodes .chip.active")[0].textContent} · ${fr.every_s ?? fr.scene ?? fr.times.join(", ")} · max ${fr.max_frames}` : "Enter at least one time", "--speech"));
-    out.push(li("Detectors", `${dets.length} of 5 on`, "--bird"));
+    out.push(li("Detectors", `${dets.length} of ${$$('input[name=det]').length} on`, "--bird"));
     if (dets.includes("enf") && $("#enfmatch").checked) out.push(li("Downloads", "Grid logs if needed, about 70 MB a month (cached)", "--enf"));
   }
   $("#runsummary").innerHTML = out.join("");
@@ -134,7 +143,9 @@ $("#yturl").addEventListener("input", () => {
 
 function buildForm() {
   const fd = new FormData();
-  fd.append("detectors", $$("input[name=det]:checked").map((x) => x.value).join(",") || "enf,bioacoustics,speech,aircraft,tones");
+  fd.append("ai_backend", provider());
+  ['verify_birds', 'local_translation', 'diarize', 'multilingual', 'enhance'].forEach(k => fd.append(k, $("#"+k).checked));
+  fd.append("detectors", "references,context," + ( $$("input[name=det]:checked").map((x) => x.value).join(",") || "enf,bioacoustics,speech,aircraft,tones"));
   const add = (k, id) => fd.append(k, $(id).value.trim());
   add("lat", "#lat"); add("lon", "#lon"); add("radius_km", "#radius"); add("recorded_at", "#recorded");
   add("species", "#species"); add("whisper_model", "#wmodel"); add("start_s", "#start_s"); add("duration_s", "#duration_s");
@@ -311,7 +322,8 @@ function renderSummary(rep) {
     `<li><span class="badge">${esc(e.detector)}</span> ${esc(e.finding)} <span class="muted">${esc(e.detail || "")}</span></li>`).join("")}</ul>
     ${(s.hypotheses || []).length > 1 ? `<details><summary class="small muted">All hypotheses with candidate countries</summary>${s.hypotheses.map((h, i) => `<div class="hyp"><b>${i + 1}. ${esc(h.region)}</b>
     <span class="muted">(${esc(h.basis)})</span> ${confBar(h.confidence)}<div>${esc((h.candidates || []).slice(0, 14).join(", "))}</div></div>`).join("")}</details>` : ""}` : "";
-  renderClaude(rep.claude);
+  renderAI(rep.claude);
+  renderTimeline(rep);
   renderDash(rep);
 }
 
@@ -331,14 +343,14 @@ function renderSource(src) {
   $("#srccard .body").innerHTML = `<dl class="meta">${rows.map(([k, v]) => `<dt>${k}</dt><dd>${k === "Link" ? v : esc(v)}</dd>`).join("")}</dl>`;
 }
 
-function renderClaude(c) {
-  $("#claudebtn").textContent = c && c.status === "ok" ? "Re-run Claude" : "Run Claude";
-  if (!c) { $("#claudeout").innerHTML = '<p class="muted">Not run yet. Click “Run Claude” to get ranked hypotheses from the findings.</p>'; return; }
+function renderAI(c) {
+  $("#claudebtn").textContent = c && c.status === "ok" ? "Re-run AI" : "Run AI";
+  if (!c) { $("#claudeout").innerHTML = '<p class="muted">Not run yet. Click “Run AI” to get ranked hypotheses from the findings.</p>'; return; }
   if (c.status === "skipped") { $("#claudeout").innerHTML = `<p class="muted">Skipped: ${esc(c.reason)}</p>`; return; }
-  if (c.status === "error" || (c.status !== "ok" && !c.hypotheses)) { $("#claudeout").innerHTML = `<p class="err">Claude error: ${esc(c.error || c.reason || c.status)}</p>`; return; }
-  if (!c.hypotheses) { $("#claudeout").innerHTML = `<p class="muted">Claude answered with unstructured text (${esc(c.backend)}):</p><pre>${esc(c.raw || "")}</pre>`; return; }
+  if (c.status === "error" || (c.status !== "ok" && !c.hypotheses)) { $("#claudeout").innerHTML = `<p class="err">AI error: ${esc(c.error || c.reason || c.status)}</p>`; return; }
+  if (!c.hypotheses) { $("#claudeout").innerHTML = `<p class="muted">AI answered with unstructured text (${esc(c.backend)}):</p><pre>${esc(c.raw || "")}</pre>`; return; }
   const list = (a) => (a || []).length ? `<ul class="small">${a.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
-  $("#claudeout").innerHTML = `<div class="small muted">via ${esc(c.backend || "")}${c.model ? " · " + esc(c.model) : ""}</div>` +
+  $("#claudeout").innerHTML = (c.stale ? '<p class="small err">Evidence changed after this analysis. Run AI again to update.</p>' : "") + `<div class="small muted">via ${esc(c.backend || "")}${c.model ? " · " + esc(c.model) : ""}</div>` +
     c.hypotheses.map((h) => `<div class="hyp"><b>${esc(h.rank)}. ${esc(h.location)}</b> <span class="muted">${esc(h.granularity || "")}</span> ${confBar(h.confidence)}
       <div>${esc(h.reasoning)}</div>${list(h.supporting_evidence)}${(h.conflicting_evidence || []).length ? "<div class='small muted'>Conflicting:</div>" + list(h.conflicting_evidence) : ""}</div>`).join("") +
     `<p>${esc(c.overall_assessment || "")}</p>` +
@@ -347,9 +359,9 @@ function renderClaude(c) {
 $("#claudebtn").addEventListener("click", async () => {
   if (!RUN) return;
   const btn = $("#claudebtn"); btn.disabled = true;
-  $("#claudeout").innerHTML = '<p class="muted">Asking Claude (can take up to ~90 s)… structured findings only, no audio.</p>';
-  try { const c = await api(runUrl("/claude"), { method: "POST" }); REPORT.claude = c; renderClaude(c); }
-  catch (e) { $("#claudeout").innerHTML = `<p class="err">Claude error: ${esc(e.message)}</p>`; }
+  $("#claudeout").innerHTML = '<p class="muted">Asking AI (can take up to ~90 s)… structured findings only, no audio.</p>';
+  try { const c = await api(runUrl("/claude"), { method: "POST" }); REPORT.claude = c; renderAI(c); }
+  catch (e) { $("#claudeout").innerHTML = `<p class="err">AI error: ${esc(e.message)}</p>`; }
   btn.disabled = false;
 });
 
@@ -596,7 +608,7 @@ function renderBio(bio) {
     <div class="inline reviewbar"><span id="biostate" class="small muted"></span>
       <label class="small muted">Month <select id="biomonth"><option value="">any</option>${MONTHS.map((m, i) => `<option value="${i + 1}"${+month === i + 1 ? " selected" : ""}>${m}</option>`).join("")}</select></label>
       <button class="btn" id="bioapply">Apply &amp; re-check ranges</button>
-      <button class="btn" id="biojudge">Ask Claude where these birds place it</button></div>
+      <button class="btn" id="biojudge">Ask AI where these birds place it</button></div>
     <div id="bioreview"></div><div id="biojudgement"></div>` : ""}
     ${fb.available ? `<div class="kpi"><div><small>Bird-band activity</small><b>${num((fb.activity_ratio || 0) * 100, 1)}%</b></div><div><small>Chirp events</small><b>${fb.events}</b></div><div><small>Median peak</small><b>${fb.peak_hz_median ?? "–"} Hz</b></div><div><small>Likely birdsong</small><b>${fb.likely_birdsong ? "yes" : "no"}</b></div></div>` : ""}
     ${segs ? `<details><summary>Bird-band chirp events</summary><table><tr><th>Time</th><th>Length</th><th>Peak</th></tr>${segs}</table></details>` : ""}
@@ -660,6 +672,7 @@ async function applyBioReview() {
     const month = $("#biomonth").value;
     const r = await api(runUrl("/bio-review"), { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ dismissed: [...BIO_DISMISSED], month: month ? +month : null }) });
+    if (REPORT.claude) REPORT.claude.stale = true;
     const bio = REPORT.detectors.bioacoustics; bio.review = r.review; bio.judgement = r.judgement; REPORT.summary = r.summary;
     BIO_SAVED = [...BIO_DISMISSED].sort((x, y) => x - y).join(",");
     $("#biointerp").textContent = r.review.interpretation;
@@ -685,7 +698,7 @@ function renderBioReview(rev) {
 
 async function askBioJudgement() {
   const btn = $("#biojudge"); btn.disabled = true;
-  $("#biojudgement").innerHTML = '<p class="muted">Asking Claude (can take up to ~90 s)… sends the species list and range tables only, no audio.</p>';
+  $("#biojudgement").innerHTML = '<p class="muted">Asking AI (can take up to ~90 s)… sends the species list and range tables only, no audio.</p>';
   try {
     const r = await api(runUrl("/bio-judgement"), { method: "POST" });
     if (r.status === "ok") REPORT.detectors.bioacoustics.judgement = r;
@@ -698,10 +711,10 @@ function renderBioJudgement(j) {
   const el = $("#biojudgement");
   if (!j) { el.innerHTML = ""; return; }
   if (j.status === "skipped") { el.innerHTML = `<p class="muted small">Skipped: ${esc(j.reason)}</p>`; return; }
-  if (j.status !== "ok") { el.innerHTML = `<p class="err small">Claude error: ${esc(j.error || j.status)}</p>`; return; }
+  if (j.status !== "ok") { el.innerHTML = `<p class="err small">AI error: ${esc(j.error || j.status)}</p>`; return; }
   if (!j.most_likely) { el.innerHTML = `<pre>${esc(j.raw || "")}</pre>`; return; }
   const m = j.most_likely, fit = { supports: "ok", neutral: "", conflicts: "bad" };
-  el.innerHTML = `<h2>Claude's judgement from the birds ${j.stale ? '<span class="badge warn">based on an earlier species list, ask again</span>' : ""}</h2>
+  el.innerHTML = `<h2>AI's judgement from the birds ${j.stale ? '<span class="badge warn">based on an earlier species list, ask again</span>' : ""}</h2>
     <div class="hyp"><b>${esc(m.location)}</b> <span class="muted">${esc(m.granularity || "")}</span> ${confBar(m.confidence)}<div>${esc(m.reasoning)}</div></div>
     <p class="small"><b>Season:</b> ${esc(j.season || "–")} · <b>Habitat:</b> ${esc(j.habitat || "–")}</p>
     ${(j.alternatives || []).map((a) => `<div class="hyp alt"><b>${esc(a.location)}</b> ${confBar(a.confidence)}<div class="small">${esc(a.reasoning)}</div></div>`).join("")}
@@ -746,6 +759,7 @@ const visImg = (f) => runUrl("/visuals/img/" + encodeURIComponent(f));
 const pct = (c) => `${num((+c || 0) * 100, 0)}%`;
 
 function visApply(r) {
+  if (REPORT.claude && r.summary) REPORT.claude.stale = true;
   REPORT.visuals = r.visuals; if (r.summary) { REPORT.summary = r.summary; renderSummary(REPORT); }
   renderVisuals(REPORT);
 }
@@ -779,19 +793,19 @@ function renderVisuals(rep) {
         <input id="vevery" placeholder="every N s" size="9"><input id="vscene" placeholder="scene 0.3" size="9" title="Scene-change threshold 0.05–0.9 (lower = more frames)">
         <input id="vmax" value="12" size="4" title="Max frames"><button id="vgrab" class="btn">Grab frames</button></div>` : ""}
       <div id="vmsg" class="small muted"></div>
-      ${imgs.length ? `<div class="vgallery">${gallery}</div><p class="small muted">Tick images to analyse a subset (default: all, max 6 per request). Click a thumbnail to open it full size.</p>` : '<p class="muted">No images yet.</p>'}
+      ${imgs.length ? `<div class="vgallery">${gallery}</div><p class="small muted">Tick images to analyse a subset (default: best 6, explicit selections sent in batches of 6). Click a thumbnail to open it full size.</p>` : '<p class="muted">No images yet.</p>'}
     </div>
-    <div class="vstep"><h3>2 · Clues &amp; region (Claude vision + OCR)</h3>
+    <div class="vstep"><h3>2 · Clues &amp; region (AI vision + OCR)</h3>
       <textarea id="vnote" rows="2" placeholder="Optional analyst note, e.g. 'filmed in summer, probably US'">${esc((a && a.note) || "")}</textarea>
-      <div class="inline"><button id="vanalyze" class="btn primary" ${imgs.length ? "" : "disabled"}>Analyse ${VIS_SEL.size ? VIS_SEL.size + " selected" : "images"} with Claude</button>
-      <span class="small muted">Sends the selected images, their OCR text and EXIF to Claude.</span></div>
+      <div class="inline"><button id="vanalyze" class="btn primary" ${imgs.length ? "" : "disabled"}>Analyse ${VIS_SEL.size ? VIS_SEL.size + " selected" : "images"} with AI</button>
+      <span class="small muted">Sends the selected images, their OCR text and EXIF to AI.</span></div>
       <div id="vanalysis">${a ? visAnalysisHtml(a) : ""}</div>
     </div>
     <div class="vstep"><h3>3 · Pin it down: where are these businesses together?</h3>
       <div class="inline"><input id="varea" size="28" placeholder="Assumed city, e.g. Santa Monica, California" value="${esc(bq.area)}">
         <input id="vnames" size="44" placeholder="Names seen on signs, comma-separated" value="${esc(bq.names.join(", "))}">
-        <button id="vbiz" class="btn">${bz ? "Ask Claude again" : "Ask Claude"}</button></div>
-      <div class="small muted">Runs by itself after the analysis above. Asks Claude “where in this city are these businesses, seen together?”: only the city, the names and the text read from signs are sent, never the images.</div>
+        <button id="vbiz" class="btn">${bz ? "Ask AI again" : "Ask AI"}</button></div>
+      <div class="small muted">Runs by itself after the analysis above. Asks AI “where in this city are these businesses, seen together?”: only the city, the names and the text read from signs are sent, never the images.</div>
       <div id="vbizout">${bz ? visBizHtml(bz) : o ? visOsmHtml(o) : ""}</div>
     </div>`;
   wireVisuals(b, rep);
@@ -803,7 +817,7 @@ function visAnalysisHtml(a) {
   const ob = a.observations || {};
   const li = (arr, f) => (arr || []).length ? `<ul class="small">${arr.map(f).join("")}</ul>` : "";
   const pg = a.place_guess || {};
-  return `${pg.description ? `<p class="headline small-h">${esc(pg.description)} <span class="muted">(${pct(pg.confidence)})</span></p><p class="small">${esc(pg.why || "")}</p>` : ""}
+  return `<p class="small muted">${esc(a.backend || "AI")} · ${esc(a.model || "default model")}</p>${pg.description ? `<p class="headline small-h">${esc(pg.description)} <span class="muted">(${pct(pg.confidence)})</span></p><p class="small">${esc(pg.why || "")}</p>` : ""}
     <table><tr><th>Country</th><th>Conf</th><th>Why</th></tr>${rows(a.country)}</table>
     ${(a.region || []).length ? `<table><tr><th>Region</th><th>Conf</th><th>Why</th></tr>${rows(a.region)}</table>` : ""}
     <details><summary>Observations</summary>
@@ -831,7 +845,7 @@ function visBizHtml(z) {
       <a href="${esc(c.links.google_maps)}" target="_blank" rel="noopener noreferrer">Maps</a></td></tr>`).join("");
   return `<p class="small">Asked where in <b>${esc(z.area)}</b> these are: ${esc((z.names || []).join(", "))}</p>
     ${rows ? `<table><tr><th>#</th><th>Spot</th><th>Businesses</th><th>Lat, lon</th><th>Verify</th></tr>${rows}</table>`
-      : '<p class="muted small">Claude could not place these businesses together. Try a different city or fewer, more distinctive names.</p>'}
+      : '<p class="muted small">AI could not place these businesses together. Try a different city or fewer, more distinctive names.</p>'}
     ${(z.not_found || []).length ? `<p class="small muted">Not placed: ${esc(z.not_found.join(", "))}</p>` : ""}
     ${(z.caveats || []).length ? `<p class="small muted">Caveats: ${esc(z.caveats.join(" · "))}</p>` : ""}
     <p class="small muted">${esc(z.note || "")} ${esc(z.backend || "")} · ${esc(z.generated_at || "")}</p>`;
@@ -885,7 +899,7 @@ function wireVisuals(b, rep) {
   });
   $("#vanalyze", b).addEventListener("click", async (e) => {
     e.target.disabled = true;
-    $("#vanalysis", b).innerHTML = '<p class="muted">Running OCR and asking Claude… (usually 20–60 s)</p>';
+    $("#vanalysis", b).innerHTML = '<p class="muted">Running OCR and asking AI… (usually 20–60 s)</p>';
     try {
       const r = await api(runUrl("/visuals/analyze"), { method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ ids: [...VIS_SEL], note: $("#vnote", b).value }) });
@@ -896,7 +910,7 @@ function wireVisuals(b, rep) {
   $("#vbiz", b).addEventListener("click", async (e) => {
     const names = $("#vnames", b).value.split(",").map((x) => x.trim()).filter(Boolean);
     e.target.disabled = true;
-    $("#vbizout", b).innerHTML = '<p class="muted">Asking Claude where these businesses are… (about half a minute)</p>';
+    $("#vbizout", b).innerHTML = '<p class="muted">Asking AI where these businesses are… (about half a minute)</p>';
     try {
       const r = await api(runUrl("/visuals/businesses"), { method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ area: $("#varea", b).value.trim(), names }) });
@@ -915,20 +929,24 @@ function renderSpeech(s) {
   const tr = (s.translation && s.translation.status === "ok") ? s.translation.segments || [] : [];
   const segs = (s.segments || []).map((g, i) => {
     const en = tr[i];
-    if (!foreign || !en) return `<tr class="click"><td>${tsLink(g.start, fmtT(g.start))}</td><td>${esc(g.text)}</td></tr>`;
-    return `<tr class="click"><td>${tsLink(g.start, fmtT(g.start))}</td><td><span class="tr-src" title="${esc(en)}">${esc(g.text)}</span>
+    const line = (g.language ? "<small>" + esc(g.language) + " · " + num(g.language_probability) + "</small> " : "") + (g.speaker ? "<b>" + esc(g.speaker) + "</b> " : "") + (g.words?.length ?
+      g.words.map(w => `<a class="ts" data-t="${+w.start}" href="#" title="${fmtT(w.start)} · ${num(w.probability)}" style="color:${w.probability < .55 ? 'var(--warn)' : 'inherit'}">${esc(w.word)}</a>`).join("") : esc(g.text));
+    if (!foreign || !en) return `<tr class="click"><td>${tsLink(g.start, fmtT(g.start))}</td><td>${line}</td></tr>`;
+    return `<tr class="click"><td>${tsLink(g.start, fmtT(g.start))}</td><td><span class="tr-src" title="${esc(en)}">${line}</span>
       <button class="tr-toggle" title="Show English translation" aria-expanded="false">▸ EN</button><div class="tr-en" hidden>${esc(en)}</div></td></tr>`;
   }).join("");
   const trBar = !foreign ? "" : tr.length
     ? `<p class="small muted">Hover a line for its English translation, or click ▸ EN to expand it. <a href="#" id="tr-all">Expand all</a> · ${esc(s.translation.note || "")}</p>`
-    : `<p class="small"><button id="trbtn" class="btn">Translate to English</button> <span id="trmsg" class="muted">Transcript is in <b>${esc(s.language)}</b>. Uses Claude; only the transcript text is sent.</span></p>`;
+    : `<p class="small"><button id="trbtn" class="btn">Translate to English</button> <span id="trmsg" class="muted">Transcript is in <b>${esc(s.language)}</b>. Uses AI; only the transcript text is sent.</span></p>`;
   b.innerHTML = `<div class="kpi"><div><small>Language</small><b>${esc(s.language || "?")}</b></div><div><small>Probability</small><b>${s.language_probability ?? "–"}</b></div><div><small>Backend</small><b>${esc(s.backend)}</b></div></div>
     <p class="small muted">${esc(s.language_regions || "")}</p>
-    <table><tr><th>Places</th><td>${list(c.places, (p) => `${esc(p.name)} <span class="muted">(${esc(p.kind)})</span>`)}</td></tr>
+    <table><tr><th>Places</th><td>${list(c.places, (p) => `${esc(p.name)} <span class="muted">(${esc([p.kind,...(p.roles || [])].join(" · "))})</span>`)}</td></tr>
     <tr><th>Currency</th><td>${list(c.currencies, (x) => esc(x.currency))}</td></tr>
     <tr><th>Regional terms</th><td>${list(c.regional_terms, (x) => `${esc(x.term)} → ${esc(x.region)}`)}</td></tr>
     <tr><th>Phones</th><td>${list(c.phones, (x) => `${esc(x.match)} <span class="muted">${esc(x.kind)}</span>`)}</td></tr>
     <tr><th>Addresses</th><td>${list(c.addresses, (x) => `${esc(x.match)} <span class="muted">${esc(x.kind)}</span>`)}</td></tr></table>
+    <details><summary>Offline place candidates · GeoNames / GTFS</summary>
+      ${(s.segments || []).flatMap(g => (g.place_matches || []).map(m => `<p>${tsLink(g.start)} ${esc(m.alias)} · ${m.candidates.map(c => esc([c.name,c.country,c.kind,c.lat,c.lon].filter(Boolean).join(" "))).join(" / ")}${m.more ? " …" : ""}</p>`)).join("") || "No indexed matches"}</details>
     <h2 style="margin-top:.8rem">Transcript</h2>${trBar}${segs ? `<table><tr><th>Time</th><th>Text</th></tr>${segs}</table>` : '<p class="muted">(no speech detected)</p>'}`;
   const toggle = (btn, open) => {
     const en = btn.nextElementSibling;
@@ -947,7 +965,7 @@ function renderSpeech(s) {
   const btn = $("#trbtn", b);
   if (btn) btn.addEventListener("click", async () => {
     btn.disabled = true;
-    $("#trmsg").textContent = "Translating with Claude… (about 20–30 s per few thousand characters)";
+    $("#trmsg").textContent = "Translating with AI… (about 20–30 s per few thousand characters)";
     try {
       const r = await api(`/api/runs/${RUN}/translate`, { method: "POST" });
       if (r.status !== "ok") throw new Error(r.error || r.reason || r.status);
@@ -1538,17 +1556,30 @@ function drawReview() {
       catch (e) { $("#rvstatus").className = "small err"; $("#rvstatus").textContent = e.message; }
     });
   });
-  const claude = !CAPS || !CAPS.claude || CAPS.claude.ready;
+  const claude = !CAPS || CAPS.providers[provider()].ready;
   $("#rvcount").textContent = `${RV_SEL.size} of ${imgs.length} selected · up to ${RV_MAX}`;
   $("#rvsummary").innerHTML = [
     ["Frames", RV_SEL.size ? `${RV_SEL.size} selected` : "None selected", "--acc"],
-    ["Steps", "OCR reads the signs, then Claude vision reads the clues and proposes a region", "--speech"],
+    ["Steps", "OCR reads the signs, then AI vision reads the clues and proposes a region", "--speech"],
     ["Time", "Usually 20–60 seconds", "--bird"],
   ].map(([k, v, c]) => `<li style="--dc:var(${c})"><span><span class="k">${k}</span>${esc(v)}</span></li>`).join("") +
-    (claude ? "" : '<li style="--dc:var(--bad)"><span><span class="k">Claude</span>Not available: install the claude CLI or set ANTHROPIC_API_KEY. You can still go to the results.</span></li>');
+    (claude ? "" : '<li style="--dc:var(--bad)"><span><span class="k">AI</span>Not available: configure the selected backend or choose another. You can still go to the results.</span></li>');
   $("#rvgo").disabled = !RV_SEL.size || !claude;
   $("#rvgo").textContent = RV_SEL.size ? `Analyse ${RV_SEL.size} frame${RV_SEL.size > 1 ? "s" : ""}` : "Select frames to analyse";
 }
+$("#rvrank").addEventListener("click", async e => {
+  const btn = e.currentTarget, run = RUN;
+  btn.disabled = true;
+  $("#rvstatus").textContent = "Reading text and comparing frames locally…";
+  try {
+    const r = await api(runUrl("/visuals/rank"), {method:"POST"});
+    if (RUN !== run) return;
+    REPORT.visuals = r.visuals; REPORT.summary = r.summary;
+    RV_SEL = new Set(r.selected); drawReview();
+    $("#rvstatus").textContent = "Selected for sharpness, text, timing and variety. Review before sending.";
+  } catch(err) { $("#rvstatus").textContent = err.message; }
+  finally { btn.disabled = false; }
+});
 $("#rvall").addEventListener("click", () => { const imgs = (REPORT.visuals || {}).images || []; RV_SEL = new Set(imgs.slice(0, RV_MAX).map((x) => x.id)); drawReview(); });
 $("#rvnone").addEventListener("click", () => { RV_SEL = new Set(); drawReview(); });
 $("#rvup").addEventListener("change", async (e) => {
@@ -1567,11 +1598,12 @@ function finishToResults(tab) { RTAB = tab; render(REPORT); }
 $("#rvskip").addEventListener("click", () => finishToResults((REPORT.input || {}).playback ? "audio" : "visuals"));
 $("#rvgo").addEventListener("click", async () => {
   const go = $("#rvgo"); go.disabled = true; $("#rvskip").disabled = true;
-  $("#rvstatus").className = "small muted"; $("#rvstatus").textContent = "Reading signs (OCR) and asking Claude… usually 20–60 s"; $("#rvprogress").hidden = false;
+  $("#rvstatus").className = "small muted"; $("#rvstatus").textContent = "Reading signs (OCR) and asking AI… usually 20–60 s"; $("#rvprogress").hidden = false;
   try {
     const r = await api(runUrl("/visuals/analyze"), { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ ids: [...RV_SEL], note: $("#rvnote").value }) });
-    REPORT.visuals = r.visuals; if (r.summary) REPORT.summary = r.summary;
+    if (REPORT.claude && r.summary) REPORT.claude.stale = true;
+  REPORT.visuals = r.visuals; if (r.summary) REPORT.summary = r.summary;
     if (r.result && r.result.status !== "ok") throw new Error(r.result.error || r.result.reason || r.result.status);
     $("#rvprogress").hidden = true; $("#rvskip").disabled = false;
     finishToResults("visuals");
@@ -1582,3 +1614,22 @@ $("#rvgo").addEventListener("click", async () => {
 });
 
 loadCaps(); loadRuns(); updateSummary();
+
+function renderTimeline(rep) {
+  const card = $("#timelinecard"), d = rep.detectors || {}, s = rep.summary || {};
+  const rows = s.timeline || [];
+  const notices = [d.environment?.reason, d.environment?.error, d.speech?.diarization_error,
+    d.speech?.place_error, d.speech?.translation?.error, rep.errors?.tracks, d.speech_retry?.error,
+    d.bioacoustics?.location_filtered ? "BirdNET used candidate coordinates. Treat species as verification only." : ""].filter(Boolean);
+  const tracks = Object.entries(rep.input?.tracks || {});
+  card.hidden = !rows.length && !tracks.length && !notices.length;
+  card.innerHTML = `<h2>Evidence timeline</h2><p class="small muted">${esc(s.note)}</p>
+    ${notices.map(n => '<p class="small err">'+esc(n)+'</p>').join("")}
+    ${tracks.map(([k,v]) => `<a class="btn tiny" href="${fileUrl(v)}">${esc(k)} WAV</a>`).join(" ")}
+    ${d.speech_retry ? `<details><summary>Enhanced transcript · verify against original</summary>${esc(d.speech_retry.transcript)}</details>` : ""}
+    <input id="eventfilter" type="search" placeholder="Filter by event, source or phrase" aria-label="Filter evidence">
+    <div style="max-height:24rem;overflow:auto"><table><thead><tr><th>ID</th><th>Time</th><th>Source</th><th>Observation</th><th>Score</th></tr></thead>
+    <tbody>${rows.map(r => `<tr><td>${esc(r.id)}</td><td>${r.start == null ? "–" : tsLink(r.start)}</td><td>${esc(r.source)}</td>
+    <td>${esc([r.speaker,r.label,...(r.events || [])].filter(Boolean).join(" · "))}</td><td>${num(r.confidence)}</td></tr>`).join("")}</tbody></table></div>`;
+  $("#eventfilter").oninput = e => $$("tbody tr", card).forEach(tr => tr.hidden = !tr.textContent.toLowerCase().includes(e.target.value.toLowerCase()));
+}

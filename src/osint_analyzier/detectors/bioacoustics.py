@@ -112,7 +112,7 @@ def bird_band_activity(y, sr, fmin=1500.0, fmax=10000.0) -> dict:
 
 def analyze(y, sr, wav_path, lat=None, lon=None, date=None, species=None, month=None,
             use_birdnet=True, gbif_lookup=True, min_conf=0.25) -> dict:
-    out = {"status": "ok", "birdnet": {"available": birdnet_available()}, "fallback": None,
+    out = {"status": "ok", "location_filtered": lat is not None and lon is not None, "birdnet": {"available": birdnet_available()}, "fallback": None,
            "species": [], "gbif": None}
     if use_birdnet and birdnet_available():
         try:
@@ -129,7 +129,7 @@ def analyze(y, sr, wav_path, lat=None, lon=None, date=None, species=None, month=
     names = list(dict.fromkeys(out["species"] + manual))
     out["manual_species"] = manual
     if names and gbif_lookup:
-        weights = {s["scientific_name"]: s["max_confidence"] for s in out["birdnet"].get("species", [])}
+        weights = {s["scientific_name"]: s["max_confidence"] * (1 if s["detections"] > 1 else .55) for s in out["birdnet"].get("species", [])}
         try:
             out["gbif"] = gbif.lookup_many(names, month=month, weights=weights)
         except Exception as e:
@@ -185,7 +185,7 @@ def review(bio: dict, dismissed: list[int], month: int | None = None, gbif_looku
     removed = [r for r in removed if r["scientific_name"] not in {s["scientific_name"] for s in species}]
     manual = [m for m in bio.get("manual_species") or [] if m]
     names = list(dict.fromkeys([s["scientific_name"] for s in species] + manual))
-    weights = {s["scientific_name"]: s["max_confidence"] for s in species}
+    weights = {s["scientific_name"]: s["max_confidence"] * (1 if s["detections"] > 1 else .55) for s in species}
     out = {"dismissed": sorted(drop), "month": month, "kept_species": species, "sound_events": sound,
            "removed_species": removed, "gbif": None, "regions": None,
            "updated_at": datetime.now().astimezone().isoformat(timespec="seconds")}
