@@ -61,18 +61,49 @@ export OPENSKY_CLIENT_ID=... OPENSKY_CLIENT_SECRET=...   # optional: historical 
 
 ### Lip reading
 
-The [English Auto-AVSR weights](https://huggingface.co/eschmechel/auto-avsr-lrs3-vsr-int8-onnx) are restricted to **non-commercial research**. Lip reading is off by default. The optional installer uses `uv` to create a separate Python 3.12 environment and verifies the downloaded models. Run setup and start the app from the same directory, or set `OSINT_LIPREADING_DIR` to an absolute directory for both.
+Lip reading estimates spoken English from mouth movements, even in silent video. It runs locally and starts **off**. The [Auto-AVSR model weights](https://huggingface.co/eschmechel/auto-avsr-lrs3-vsr-int8-onnx) are restricted to **non-commercial research**.
+
+#### Set up the local model
+
+Run these commands from the project directory. The installer uses `uv` to create a separate Python 3.12 environment and verifies the downloaded files. If you start the app elsewhere, set `OSINT_LIPREADING_DIR` to the same absolute path for setup and analysis.
 
 ```bash
 osint-analyzier setup-lipreading
 osint-analyzier doctor
+osint-analyzier web
+```
+
+#### Choose a mode
+
+In **New analysis**, select a video file or link. Start with a short, well-lit clip where the speaker faces the camera. Below **3 · What to listen for**, find the amber **4 · Lip reading** panel and turn on **Read lips in video**. Keep **Speech** enabled for Whisper comparisons or audio hints.
+
+![Lip reading switched on with Compare with audio selected and Local model ready displayed](docs/lip-reading.jpg)
+
+| Lip reading mode | When to use it | CLI value |
+|---|---|---|
+| **Automatic** | Use Whisper hints when available, compare transcripts when only text is available, or use video alone for silent clips. | `auto` |
+| **Visual only** | Read lips without audio hints, even if the soundtrack is dubbed. Other enabled audio detectors still run. | `visual` |
+| **Compare with audio** | Check the independent visual guess against Whisper for the same time window. | `compare` |
+| **Audio-assisted** | See the original guess alongside a second version guided by timed Whisper words when available. | `assisted` |
+
+Select **Analyze**. For YouTube links, the app downloads the video stream when lip reading needs it. You can leave frame grabbing set to **No frames**.
+
+#### Review the result
+
+In **Visible speech**, choose a face track and select a timestamp to replay that segment with a magnified view of the mouth. Replay starts at half speed and requires a browser that supports the video codec. Track numbers apply only to that run and can change across camera cuts.
+
+![A 4.6-second segment for Face 1 showing partial agreement between the visual guess and overlapping audio](docs/lip-comparison.jpg)
+
+*The app reports 87% word overlap, but only Whisper picked up “Disneyland.” The percentage measures how closely the word sequences match. Transcript accuracy and recording location both need separate verification.*
+
+Verify names, numbers and places independently. An audio-assisted guess uses Whisper as input, so agreement with Whisper adds no independent evidence. See [privacy and limitations](docs/analysis.md#lip-reading) before sharing results.
+
+#### Command-line examples
+
+```bash
 osint-analyzier analyze interview.mp4 --detectors speech --lipreading compare --duration 30
 osint-analyzier analyze silent.mp4 --lipreading visual --duration 30 --offline
 ```
-
-In the web app, choose **Lip reading** under the detectors. Start with a short, well-lit clip and a clear front view. Use **Compare** with Speech enabled to check the visual guess against Whisper. Select a time in **Visible speech** for half-speed replay. Browser playback depends on the original video codec. YouTube runs download a video stream when lip reading needs it.
-
-Treat the output as a lead. Names, numbers and locations are especially easy to misread. See [modes, privacy and limitations](docs/analysis.md#lip-reading) before sharing results.
 
 ## CLI
 
@@ -146,9 +177,9 @@ Stop it with **Ctrl+C**. Runs are saved to `./runs/` (set `OSINT_ANALYZIER_RUNS`
 
 ### Using it
 
-![New analysis screen with Claude selected, three media sources, frame sampling options and seven audio detector switches](docs/new-analysis.jpg)
+![New analysis screen with Claude selected, three media sources, frame sampling options, seven audio detector switches and the optional lip reading panel](docs/new-analysis.jpg)
 
-*Choose a source, select the frames to capture and turn individual detectors on or off. The **Analysis backend** menu switches between Claude, OpenAI API and Codex CLI.*
+*Choose a source, select the frames to capture and turn individual detectors on or off. The optional [Lip reading](#lip-reading) panel sits below the audio detectors. The **Analysis backend** menu switches between Claude, OpenAI API and Codex CLI.*
 
 1. **Pick an input** from the three tabs:
    - **⬆ Upload audio / video**: drag and drop or browse (.wav .mp3 .m4a .aac .ogg .opus .flac .mp4 .mov .webm .mkv …).
@@ -156,7 +187,7 @@ Stop it with **Ctrl+C**. Runs are saved to `./runs/` (set `OSINT_ANALYZIER_RUNS`
    - **🖼 Screengrabs**: images only, for a run that is purely visual geolocation.
 2. **Set options** if you need them: which detectors to run, clip start and duration, a candidate lat/lon/radius for ADS-B, the recording time, a species list, the Whisper model, an ENF reference CSV, and whether to request AI synthesis.
 3. **Watch it run**: the job moves through queued → downloading → analysing, with a live progress log.
-4. **Read the results** in two tabs:
+4. **Read the results**. For [lip reading](#review-the-result), check **Visible speech** above the timeline. The two tabs provide more detail.
    - **🔊 Audio**: an audio player where every ▶ timestamp (aircraft passes, bird detections, transcript lines) jumps there and plays. The spectrogram viewer (full band, ENF zoom, ENF track, aircraft 20–500 Hz, bird band) has scroll-zoom, drag-pan and a time/frequency readout, and clicking it also seeks. Panels cover the geolocation summary, AI synthesis, ENF, aircraft + ADS-B, bioacoustics + GBIF, speech with translation, sirens and phone tones, and the YouTube or Instagram metadata (labelled as poster-supplied, not derived from the analysis).
    - **🖼 Visuals**: add screengrabs or **Grab frames** from the run's video, at chosen times (e.g. `27 28 29`), every N seconds, or on scene changes. **Analyse** reads EXIF, runs OCR, asks the selected model for clues and searches OpenStreetMap for places where the visible businesses sit together, with Street View and Mapillary links to check them. People in images are never identified.
 5. **Share it**: **📄 Open report**, **⬇ PDF**, **⬇ HTML** or **⬇ JSON** (see [Shareable report](#shareable-report) and [example reports](samples/)).
