@@ -99,7 +99,20 @@ function frameRequest() {
   const times = parseTimes(v);
   return times.length ? { times, every_s: null, scene: null, max_frames: max } : null;
 }
+const lipHints = {
+  auto: "Use Speech hints when available, otherwise read lips from video alone.",
+  visual: "Ignore audio for lip reading. Other audio detectors still run independently.",
+  compare: "Compare independent lip reading and Speech transcripts side by side.",
+  assisted: "Show both the independent guess and a version guided by Speech timestamps."
+};
+function lipMode() {
+  return $("#lipenabled").checked ? $("#lipmode").value : "off";
+}
 function updateSummary() {
+  const mode = lipMode();
+  $("#lipmode").disabled = mode === "off";
+  $("#liphelp").textContent = ["compare", "assisted"].includes(mode) && !$("input[value=speech]").checked
+    ? "Turn on Speech above to use audio in this mode." : lipHints[$("#lipmode").value];
   const li = (k, v, c) => `<li style="--dc:var(${c})"><span><span class="k">${esc(k)}</span>${esc(v)}</span></li>`;
   const src = TAB === "file" ? (FILE ? FILE.name : "Audio or video file · none chosen yet")
     : TAB === "yt" ? ($("#yturl").value.trim() || "Video link · none pasted yet")
@@ -111,13 +124,13 @@ function updateSummary() {
     const fr = frameRequest();
     out.push(li("Frames", FMODE === "none" ? "None" : fr ? `${$$("#framemodes .chip.active")[0].textContent} · ${fr.every_s ?? fr.scene ?? fr.times.join(", ")} · max ${fr.max_frames}` : "Enter at least one time", "--speech"));
     out.push(li("Detectors", `${dets.length} of ${$$('input[name=det]').length} on`, "--bird"));
-    if ($("#lipmode").value !== "off") out.push(li("Lip reading", $("#lipmode").selectedOptions[0].textContent, "--speech"));
+    if (mode !== "off") out.push(li("Lip reading", $("#lipmode").selectedOptions[0].textContent, "--vis"));
     if (dets.includes("enf") && $("#enfmatch").checked) out.push(li("Downloads", "Grid logs if needed, about 70 MB a month (cached)", "--enf"));
   }
   $("#runsummary").innerHTML = out.join("");
 }
 ["#fval", "#fmax"].forEach((id) => $(id).addEventListener("input", updateSummary));
-$$("input[name=det], #enfmatch, #lipmode").forEach((x) => x.addEventListener("change", updateSummary));
+$$("input[name=det], #enfmatch, #lipenabled, #lipmode").forEach((x) => x.addEventListener("change", updateSummary));
 const drop = $("#drop"), fileIn = $("#file");
 const setFile = (f) => { FILE = f || null; $("#filename").textContent = f ? `${f.name} · ${(f.size / 1e6).toFixed(1)} MB` : ""; updateGo(); };
 drop.addEventListener("click", () => fileIn.click());
@@ -145,10 +158,10 @@ $("#yturl").addEventListener("input", () => {
 
 function buildForm() {
   const fd = new FormData();
-  fd.append("lipreading", $("#lipmode").value);
+  fd.append("lipreading", lipMode());
   fd.append("ai_backend", provider());
   ['verify_birds', 'local_translation', 'diarize', 'multilingual', 'enhance'].forEach(k => fd.append(k, $("#"+k).checked));
-  fd.append("detectors", "references,context," + ( $$("input[name=det]:checked").map((x) => x.value).join(",") || ($("#lipmode").value === "off" ? "enf,bioacoustics,speech,aircraft,tones" : "")));
+  fd.append("detectors", "references,context," + ( $$("input[name=det]:checked").map((x) => x.value).join(",") || (lipMode() === "off" ? "enf,bioacoustics,speech,aircraft,tones" : "")));
   const add = (k, id) => fd.append(k, $(id).value.trim());
   add("lat", "#lat"); add("lon", "#lon"); add("radius_km", "#radius"); add("recorded_at", "#recorded");
   add("species", "#species"); add("whisper_model", "#wmodel"); add("start_s", "#start_s"); add("duration_s", "#duration_s");

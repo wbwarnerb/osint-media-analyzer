@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>osint-analyzier · audio &amp; image geolocation workstation</title>
-<link rel="stylesheet" href="/static/style.css?v=20">
+<link rel="stylesheet" href="/static/style.css?v=21">
 </head>
 <body>
 <header>
@@ -113,21 +113,31 @@
           <label class="det" style="--c:var(--acc)"><input type="checkbox" name="det" value="continuity" checked><span class="sw"></span><span><b>Continuity</b><small>Repeated sound and timing changes</small></span></label>
           <label class="det" style="--c:var(--tone)"><input type="checkbox" name="det" value="tones" checked><span class="sw"></span><span><b>Sirens &amp; phone tones</b><small>Country-specific sirens and dial tones</small></span></label>
         </div>
-        <label class="field" style="margin-top:1rem">Lip reading · experimental
-          <select id="lipmode">
-            <option value="off">Off</option>
-            <option value="auto">Automatic · use speech hints when available</option>
-            <option value="visual">Visual only · ignore audio for lip reading</option>
-            <option value="compare">Compare independent visual and audio results</option>
-            <option value="assisted">Audio-assisted · also show independent results</option>
-          </select>
-        </label>
-        <p class="small muted">English video · non-commercial research only. Enable Speech for transcript comparison.
-          <span id="lipready"></span></p>
+      </section>
+
+      <section class="step lipstep" aria-labelledby="lipheading">
+        <div class="steplabel" id="lipheading">4 · Lip reading <span class="muted">· optional</span></div>
+        <div class="panel lipoptions">
+          <label class="det">
+            <input type="checkbox" id="lipenabled" role="switch" aria-controls="lipmode" aria-labelledby="liplabel">
+            <span class="sw"></span>
+            <span><b id="liplabel">Read lips in video</b><small>Estimate spoken English from mouth movements, even without audio.</small></span>
+          </label>
+          <label class="field">Lip reading mode
+            <select id="lipmode" disabled aria-describedby="liphelp">
+              <option value="auto">Automatic</option>
+              <option value="visual">Visual only</option>
+              <option value="compare">Compare with audio</option>
+              <option value="assisted">Audio-assisted</option>
+            </select>
+          </label>
+          <div class="small muted" id="liphelp"></div>
+          <div class="small muted lipstatus"><span id="lipready"></span> Experimental · Non-commercial research only</div>
+        </div>
       </section>
 
       <section class="step">
-        <div class="steplabel">4 · What you already know <span class="muted">· optional</span></div>
+        <div class="steplabel">5 · What you already know <span class="muted">· optional</span></div>
         <div class="fields">
           <label class="field">Recorded at (ISO time) <input id="recorded" placeholder="2026-06-01T14:30:00Z"></label>
           <label class="field">Candidate latitude <input id="lat" inputmode="decimal" placeholder="47.6062"></label>
@@ -357,6 +367,6 @@
   </section>
 </main>
 </div>
-<script src="/static/app.js?v=31"></script>
+<script src="/static/app.js?v=32"></script>
 </body>
 </html>

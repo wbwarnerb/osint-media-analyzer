@@ -58,6 +58,14 @@ main{padding:1.4rem 2rem;min-width:0;max-width:1440px;width:100%}
 .det input:checked + .sw::after{left:19px}
 .det input:focus-visible + .sw{outline:2px solid var(--acc);outline-offset:2px}
 .det b{display:block}.det small{display:block;color:var(--muted);font-size:12.5px}
+.lipstep{--c:var(--vis)}
+.lipstep .steplabel,#lipready{color:var(--c)}
+.lipoptions{display:grid;grid-template-columns:minmax(0,1fr);gap:.45rem;border-color:color-mix(in srgb,var(--c) 38%,var(--line));background:linear-gradient(110deg,#ffb5470c,transparent),var(--card)}
+.lipoptions:has(input:checked){border-color:var(--c)}
+.lipoptions .det{padding:0 0 .3rem;background:none;border:0}
+.lipoptions select{width:100%;font-size:14px}
+.lipoptions select:disabled{opacity:.72;cursor:not-allowed}
+.lipstatus{border-top:1px solid var(--line);padding-top:.65rem;margin-top:.25rem}
 .runpanel{flex:1 1 260px;max-width:330px;display:flex;flex-direction:column;gap:.8rem;position:sticky;top:76px;border-radius:16px;padding:1.2rem}
 .runpanel h2{margin:0;font-size:16px}
 .summary{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:.6rem;font-size:13px}
