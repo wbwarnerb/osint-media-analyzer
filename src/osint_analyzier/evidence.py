@@ -32,6 +32,9 @@ def timeline(report):
         if i not in dropped:
             add("birdnet", row.get("common_name") or row.get("scientific_name"), row,
                 constrained=bool(bio.get("location_filtered")))
+    for row in detectors.get("lipreading", {}).get("segments", []):
+        if row.get("text"):
+            add("lipreading", f"{row['track']} · tentative · {row['text']}", row)
     sp = detectors.get("speech") or {}
     for row in sp.get("segments", []):
         entry = add("speech", row["text"], row, speaker=row.get("speaker"), events=row.get("events", []))

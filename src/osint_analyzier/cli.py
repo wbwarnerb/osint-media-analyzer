@@ -10,6 +10,7 @@ from pathlib import Path
 import click
 
 from . import __version__
+from .detectors import lipreading as lips
 from .pipeline import DETECTORS, Options, analyze as run_analysis, analyze_url, capabilities
 
 
@@ -19,9 +20,10 @@ def _echo_summary(report: dict):
     if src.get("type") == "youtube":
         click.secho(f"\nSource (YouTube metadata, not audio-derived): {src.get('title')} · {src.get('uploader')} · "
                     f"uploaded {src.get('upload_date')} · {src.get('webpage_url')}", fg="bright_black")
-    click.secho(f"\n== {report['input']['file']}  ({report['input']['duration_s']} s @ {report['input']['sample_rate']} Hz)",
-                bold=True)
-    for name in (*DETECTORS, "adsb", "flicker", "speech_retry"):
+    inp = report["input"]
+    rate = f"{inp['sample_rate']} Hz" if inp.get("sample_rate") else "no audio"
+    click.secho(f"\n== {inp['file']}  ({inp['duration_s']} s · {rate})", bold=True)
+    for name in (*DETECTORS, "adsb", "flicker", "speech_retry", "lipreading"):
         if name in d:
             body = d[name] or {}
             st = body.get("status", "?")
@@ -30,6 +32,9 @@ def _echo_summary(report: dict):
             msg = body.get("interpretation") or body.get("error") or body.get("install_hint") or body.get("reason") or body.get("note")
             if msg:
                 click.echo("   " + str(msg))
+            if name == "lipreading":
+                for row in body.get("segments", []):
+                    click.echo(f"   {row['start']:.2f}s {row['track']} · tentative · {row['text'] or 'No readable speech'}")
             if name == "enf" and body.get("grid_match"):
                 _echo_grid_match(body["grid_match"])
     s = report.get("summary", {})
@@ -115,6 +120,8 @@ def main():
 @click.option("--local-translation", is_flag=True, help="Translate speech to English locally")
 @click.option("--diarize", is_flag=True, help="Separate speakers (local pyannote model)")
 @click.option("--multilingual", is_flag=True, help="Detect language changes")
+@click.option("--lipreading", type=click.Choice(["off", "auto", "visual", "assisted", "compare"]),
+              default="off", help="Experimental English visual speech (non-commercial research only).")
 @click.option("--enhance", is_flag=True, help="Extract enhanced and stereo tracks and retry speech")
 @click.option("--ai-backend", type=click.Choice(["claude", "openai", "codex"]), default="claude")
 @click.option("--claude", "--ai", is_flag=True, help="Send structured findings (never audio) to the selected AI for ranked hypotheses.")
@@ -122,7 +129,7 @@ def main():
 @click.option("--quiet", is_flag=True)
 def analyze(media, url, start_s, duration_s, out_json, out_html, out_pdf, work_dir, detectors, sr, lat, lon, radius_km, adsb, adsb_time, recorded_at,
             species, month, no_birdnet, no_gbif, whisper_model, language, offline, enf_reference, enf_match,
-            enf_grids, enf_from, enf_to, claude, claude_model, ai_backend, verify_birds, local_translation, diarize, multilingual, enhance, quiet):
+            enf_grids, enf_from, enf_to, claude, claude_model, ai_backend, verify_birds, local_translation, diarize, multilingual, enhance, lipreading, quiet):
     """Analyse a video or audio file for geolocation clues."""
     if bool(media) == bool(url):
         raise click.UsageError("Give exactly one input: a MEDIA file path or --url <YouTube or Instagram link>.")
@@ -148,7 +155,7 @@ def analyze(media, url, start_s, duration_s, out_json, out_html, out_pdf, work_d
                    radius_km=radius_km, adsb=adsb, adsb_time=adsb_time, recording_start=rec, species=list(species),
                    month=month, use_birdnet=not no_birdnet, gbif=not no_gbif, whisper_model=whisper_model,
                    language=language, allow_model_download=not offline, enf_reference_csv=enf_reference,
-                   verify_birds=verify_birds, local_translation=local_translation, diarize=diarize, multilingual=multilingual, enhance=enhance,
+                   verify_birds=verify_birds, local_translation=local_translation, diarize=diarize, multilingual=multilingual, enhance=enhance, lipreading=lipreading,
                    ai_backend=ai_backend, claude=claude, claude_model=claude_model, start_s=start_s, duration_s=duration_s,
                    enf_grid_match=enf_match, enf_grids=list(enf_grids), enf_from=_parse_day(enf_from),
                    enf_to=_parse_day(enf_to, end=True))
@@ -213,6 +220,7 @@ def doctor():
     """Show which detectors/backends are ready."""
     caps = capabilities()
     ok = lambda b: click.style("ready", fg="green") if b else click.style("missing", fg="yellow")  # noqa: E731
+    click.echo(f"lipreading     {ok(caps['lipreading'])}  English, non-commercial research only")
     click.echo(f"python         {sys.version.split()[0]}")
     click.echo(f"ffmpeg         {ok(caps['ffmpeg'])}  {shutil.which('ffmpeg') or 'brew install ffmpeg'}")
     from .youtube import ytdlp_status
@@ -254,6 +262,17 @@ def report_cmd(run_dir, out_html, out_pdf):
             click.echo(f"PDF:  {render_pdf(html_path, out_pdf)}")
         except RuntimeError as e:
             raise click.ClickException(str(e))
+
+
+@main.command("setup-lipreading")
+def setup_lipreading():
+    """Install the English visual speech model for non-commercial research only."""
+    click.echo(lips.MODEL)
+    try:
+        lips.setup()
+    except Exception as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Installed in {lips.folder()}")
 
 
 @main.command("setup-models")

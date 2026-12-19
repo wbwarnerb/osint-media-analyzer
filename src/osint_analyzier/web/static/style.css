@@ -285,3 +285,13 @@ header .field{flex-direction:row;align-items:center;gap:.5rem}
 #timelinecard th{position:sticky;top:0;background:var(--card)}
 @media(max-width:1000px){header{flex-wrap:wrap;gap:.5rem}.brand small{display:none}}
 @media(max-width:660px){header{position:static;padding:.75rem}header .field{order:3;flex-wrap:wrap}.capsbox{margin-left:0}}
+
+.lipreview{display:grid;grid-template-columns:3fr 2fr;gap:1rem;margin:1rem 0}
+.lipreview>*{width:100%;max-height:19rem;object-fit:contain;background:var(--input);border-radius:10px}
+#liprows{max-height:24rem;overflow:auto}
+#liprows article{padding:.8rem 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+#liprows p{margin:.3rem 0}
+#liprows button{margin-right:.7rem}
+#liprows p b{color:var(--speech)}
+#lipcard .row{flex-wrap:wrap}
+@media(max-width:560px){.lipreview{grid-template-columns:1fr}.lipreview canvas{max-height:9rem}}

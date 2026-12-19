@@ -32,6 +32,7 @@ async function loadCaps() {
   try {
     const c = await api("/api/capabilities");
     CAPS = c;
+    $("#lipready").textContent = c.lipreading ? "Local model ready." : "Install with osint-analyzier setup-lipreading.";
     const pill = (label, ok, warn) => `<span class="pill ${ok ? "ok" : warn ? "warn" : "bad"}">${esc(label)}</span>`;
     const cl = c.providers[provider()];
     $("#caps").innerHTML = [
@@ -74,7 +75,7 @@ $$(".srccard").forEach((t) => t.addEventListener("click", () => setTab(t.dataset
 
 // frames for visual geolocation, grabbed from the video once the run finishes
 const FRAME_MODES = {
-  none: ["", "", "Audio only. You can still grab frames later from the run's Visuals tab."],
+  none: ["", "", "No frame grabs. You can still grab frames later from the run's Visuals tab."],
   every: ["Grab a frame every (s)", "5", "Frames are grabbed when the run finishes and appear in its Visuals tab."],
   scene: ["Scene-change threshold (0–1)", "0.3", "A frame is grabbed whenever the shot changes."],
   times: ["Times in seconds (or m:ss)", "12, 45.5, 1:30", "One frame at each time you list, counted from the clip start."],
@@ -110,12 +111,13 @@ function updateSummary() {
     const fr = frameRequest();
     out.push(li("Frames", FMODE === "none" ? "None" : fr ? `${$$("#framemodes .chip.active")[0].textContent} · ${fr.every_s ?? fr.scene ?? fr.times.join(", ")} · max ${fr.max_frames}` : "Enter at least one time", "--speech"));
     out.push(li("Detectors", `${dets.length} of ${$$('input[name=det]').length} on`, "--bird"));
+    if ($("#lipmode").value !== "off") out.push(li("Lip reading", $("#lipmode").selectedOptions[0].textContent, "--speech"));
     if (dets.includes("enf") && $("#enfmatch").checked) out.push(li("Downloads", "Grid logs if needed, about 70 MB a month (cached)", "--enf"));
   }
   $("#runsummary").innerHTML = out.join("");
 }
 ["#fval", "#fmax"].forEach((id) => $(id).addEventListener("input", updateSummary));
-$$("input[name=det], #enfmatch").forEach((x) => x.addEventListener("change", updateSummary));
+$$("input[name=det], #enfmatch, #lipmode").forEach((x) => x.addEventListener("change", updateSummary));
 const drop = $("#drop"), fileIn = $("#file");
 const setFile = (f) => { FILE = f || null; $("#filename").textContent = f ? `${f.name} · ${(f.size / 1e6).toFixed(1)} MB` : ""; updateGo(); };
 drop.addEventListener("click", () => fileIn.click());
@@ -143,9 +145,10 @@ $("#yturl").addEventListener("input", () => {
 
 function buildForm() {
   const fd = new FormData();
+  fd.append("lipreading", $("#lipmode").value);
   fd.append("ai_backend", provider());
   ['verify_birds', 'local_translation', 'diarize', 'multilingual', 'enhance'].forEach(k => fd.append(k, $("#"+k).checked));
-  fd.append("detectors", "references,context," + ( $$("input[name=det]:checked").map((x) => x.value).join(",") || "enf,bioacoustics,speech,aircraft,tones"));
+  fd.append("detectors", "references,context," + ( $$("input[name=det]:checked").map((x) => x.value).join(",") || ($("#lipmode").value === "off" ? "enf,bioacoustics,speech,aircraft,tones" : "")));
   const add = (k, id) => fd.append(k, $(id).value.trim());
   add("lat", "#lat"); add("lon", "#lon"); add("radius_km", "#radius"); add("recorded_at", "#recorded");
   add("species", "#species"); add("whisper_model", "#wmodel"); add("start_s", "#start_s"); add("duration_s", "#duration_s");
@@ -258,7 +261,7 @@ $("#runsearch").addEventListener("input", drawRuns);
 $$("#runfilters .chip").forEach((x) => x.addEventListener("click", () => {
   RFILTER = x.dataset.f; $$("#runfilters .chip").forEach((y) => y.classList.toggle("active", y === x)); drawRuns();
 }));
-function showHome() { $("#home").hidden = false; $("#results").hidden = true; $("#review").hidden = true; }
+function showHome() { $("#lipcard video")?.pause(); $("#home").hidden = false; $("#results").hidden = true; $("#review").hidden = true; }
 $("#refreshruns").addEventListener("click", loadRuns);
 $("#newrun").addEventListener("click", () => { RUN = null; showHome(); $("#status").textContent = ""; $("#log").hidden = true; $("#progress").hidden = true; $$(".run").forEach((r) => r.classList.remove("active")); window.scrollTo({ top: 0, behavior: "smooth" }); });
 
@@ -299,7 +302,8 @@ function render(rep) {
   $("#runtitle").textContent = inp.file || RUN;
   const imagesOnly = !inp.playback;   // images, an Instagram photo post, or a video without usable audio
   const kind = { youtube: "YouTube audio", instagram: "Instagram", images: "Images-only run" }[src.type] || "Uploaded file";
-  $("#runmeta").textContent = imagesOnly ? `${kind} · ${((rep.visuals || {}).images || []).length} image(s) · no audio analysed · run ${RUN}`
+  $("#runmeta").textContent = imagesOnly && rep.detectors?.lipreading ? `${kind} · ${fmtT(inp.duration_s)} · silent video · run ${RUN}`
+    : imagesOnly ? `${kind} · ${((rep.visuals || {}).images || []).length} image(s) · no audio analysed · run ${RUN}`
     : `${kind} · ${fmtT(inp.duration_s)} analysed · ${inp.sample_rate} Hz · run ${RUN}`;
   $("#transport").hidden = imagesOnly; $("#playhint").hidden = imagesOnly;
   if (imagesOnly) { player.removeAttribute("src"); player.load(); } else { player.src = runUrl("/audio"); player.load(); }
@@ -310,6 +314,7 @@ function render(rep) {
   $("#jsonreport").href = fileUrl("report.json"); $("#jsonreport").setAttribute("download", `${RUN}-report.json`);
   renderSummary(rep); renderSource(src); renderSpecTabs(rep);
   const d = rep.detectors || {};
+  renderLips(rep);
   renderENF(d.enf); renderVisuals(rep); setRTab(imagesOnly ? "visuals" : RTAB);
   renderAircraft(d.aircraft, d.adsb); renderTones(d.tones); renderBio(d.bioacoustics); renderSpeech(d.speech);
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1520,6 +1525,7 @@ const RV_MAX = 6;
 function needsReview(rep) { const v = rep.visuals || {}; return (v.images || []).length > 0 && !v.analysis; }
 function showReview(rep) {
   REPORT = rep;
+  $("#lipcard video")?.pause();
   $("#home").hidden = true; $("#results").hidden = true; $("#review").hidden = false;
   $$(".run").forEach((r) => r.classList.toggle("active", r.dataset.id === RUN));
   const imgs = (rep.visuals || {}).images || [];
@@ -1629,7 +1635,95 @@ function renderTimeline(rep) {
     ${d.speech_retry ? `<details><summary>Enhanced transcript · verify against original</summary>${esc(d.speech_retry.transcript)}</details>` : ""}
     <input id="eventfilter" type="search" placeholder="Filter by event, source or phrase" aria-label="Filter evidence">
     <div style="max-height:24rem;overflow:auto"><table><thead><tr><th>ID</th><th>Time</th><th>Source</th><th>Observation</th><th>Score</th></tr></thead>
-    <tbody>${rows.map(r => `<tr><td>${esc(r.id)}</td><td>${r.start == null ? "–" : tsLink(r.start)}</td><td>${esc(r.source)}</td>
+    <tbody>${rows.map(r => `<tr><td>${esc(r.id)}</td><td>${r.start == null ? "–" : rep.input?.playback ? tsLink(r.start) : fmtT(r.start)}</td><td>${esc(r.source)}</td>
     <td>${esc([r.speaker,r.label,...(r.events || [])].filter(Boolean).join(" · "))}</td><td>${num(r.confidence)}</td></tr>`).join("")}</tbody></table></div>`;
   $("#eventfilter").oninput = e => $$("tbody tr", card).forEach(tr => tr.hidden = !tr.textContent.toLowerCase().includes(e.target.value.toLowerCase()));
+}
+
+player.addEventListener("play", () => $("#lipcard video")?.pause());
+
+function renderLips(rep) {
+  const card = $("#lipcard"), x = rep.detectors?.lipreading;
+  $("video", card)?.pause();
+  card.replaceChildren();
+  card.hidden = !x;
+  if (!x) return;
+  card.innerHTML = `<h2>Visible speech · experimental</h2>`;
+  if (x.status !== "ok") {
+    card.insertAdjacentHTML("beforeend", `<p class="err">${esc(x.reason || x.error)}</p>`);
+    return;
+  }
+  const rows = x.segments, offset = rep.source?.clip?.start_s || 0;
+  const rejected = Object.entries(x.rejected_frames).map(([why,n]) => esc(why)+" ("+n+")");
+  card.insertAdjacentHTML("beforeend", `
+    <p class="small muted">${esc(x.model)} · ${esc(x.mode)} · ${esc(x.interpretation)}</p>
+    <p class="small warnnote">${esc(x.note)}</p>
+    ${rejected.length ? '<p class="small muted">Excluded face samples · '+rejected.join(" · ")+'</p>' : ""}`);
+  if (!rows.length) {
+    card.insertAdjacentHTML("beforeend", "<p>No usable mouth movement found. Try a clearer, front-facing shot.</p>");
+    return;
+  }
+  const tracks = [...new Set(rows.map(r => r.track))];
+  card.insertAdjacentHTML("beforeend", `
+    <div class="row">
+      <select id="liptrack" aria-label="Face track"><option value="">All tracks</option>
+        ${tracks.map(t => `<option>${esc(t)}</option>`).join("")}</select>
+      <select id="liprate" aria-label="Replay speed"><option value="0.5">Half speed</option><option value="1">Normal speed</option></select>
+      <span class="small muted">Select a time to replay the original video.</span>
+    </div>
+    <div class="lipreview"><video playsinline controls preload="metadata" src="${runUrl('/lip-video')}"></video>
+      <canvas width="320" height="240" aria-label="Mouth detail"></canvas></div>
+    <p id="liperror" class="small err" hidden>Browser playback unavailable. Check the original video at the indicated times.</p>
+    <div id="liprows"></div>`);
+  const video = $("video", card), canvas = $("canvas", card), ctx = canvas.getContext("2d");
+  let selected, stop = false;
+  function draw() {
+    const time = video.currentTime - offset;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    if (!selected || time < selected.start - .04 || time > selected.end || video.readyState < 2) return;
+    const [,x,y,size] = selected.path.reduce((a,b) => Math.abs(a[0]-time) < Math.abs(b[0]-time) ? a : b);
+    const w = video.videoWidth, h = video.videoHeight, side = Math.max(w,h), span = size*side*1.7;
+    ctx.drawImage(video, x*side-(side-w)/2-span/2, y*side-(side-h)/2-span*.375, span, span*.75, 0,0,320,240);
+  }
+  function tick() {
+    if (!video.isConnected || video.paused) return;
+    if (stop && video.currentTime >= offset + selected.end) {
+      stop = false;
+      video.pause();
+      return;
+    }
+    draw();
+    requestAnimationFrame(tick);
+  }
+  video.onplay = () => { player.pause(); tick(); };
+  video.onseeked = draw;
+  video.onerror = () => { $("#liperror",card).hidden = false; };
+  $("#liprate").onchange = e => { video.playbackRate = Number(e.target.value); };
+  function list() {
+    video.pause();
+    stop = false;
+    const track = $("#liptrack").value;
+    const visible = rows.filter(r => !track || r.track === track);
+    selected = visible[0];
+    draw();
+    $("#liprows").innerHTML = visible.map((r,i) => `
+      <article><button class="btn tiny" data-segment="${i}">▶ ${fmtT(r.start)} – ${fmtT(r.end)}</button>
+        <b>${esc(r.track)}</b> · ${esc(r.comparison)}
+        ${r.word_overlap != null ? " · "+Math.round(100*r.word_overlap)+"% word overlap" : ""}
+        <p><b>Visual guess</b> · ${esc(r.text || "No readable speech")}</p>
+        ${r.audio ? "<p>Overlapping audio · "+esc(r.audio)+"</p>" : ""}
+        ${r.assisted ? "<p>With audio hints · "+esc(r.assisted)+"</p>" : ""}
+        ${r.possible_places?.length ? "<p>Unverified place guesses · "+esc(r.possible_places.join(", "))+"</p>" : ""}
+        ${r.sync_hint ? '<p class="small muted">Estimated audio lag · '+esc(r.sync_hint.audio_lag_ms)+' ms</p>' : ""}
+      </article>`).join("");
+    $$("[data-segment]",card).forEach(b => b.onclick = () => {
+      selected = visible[Number(b.dataset.segment)];
+      stop = true;
+      video.currentTime = offset + selected.start;
+      video.playbackRate = Number($("#liprate").value);
+      video.play().catch(err => { if (err.name !== "AbortError") $("#liperror",card).hidden = false; });
+    });
+  }
+  $("#liptrack").onchange = list;
+  list();
 }

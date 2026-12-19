@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>osint-analyzier · audio &amp; image geolocation workstation</title>
-<link rel="stylesheet" href="/static/style.css?v=19">
+<link rel="stylesheet" href="/static/style.css?v=20">
 </head>
 <body>
 <header>
@@ -65,7 +65,7 @@
             <input id="yturl" type="url" spellcheck="false" autocomplete="off"
                    placeholder="https://www.youtube.com/watch?v=…  ·  https://youtu.be/…  ·  https://www.instagram.com/reel/…  ·  /p/…">
           </label>
-          <div id="yturlmsg" class="small muted">Fetched with yt-dlp. YouTube: the audio is analysed (the video is fetched only if you grab frames).
+          <div id="yturlmsg" class="small muted">Fetched with yt-dlp. YouTube: the audio is analysed (video downloads for frame grabs or lip reading).
             Instagram: a reel's audio is analysed and its video kept for frames; photos and carousels go straight to visual geolocation.
             Posts that need a login only work if you start the app with your own Instagram session (see README).</div>
         </div>
@@ -99,7 +99,7 @@
           <label class="field"><span id="flabel">Grab a frame every (s)</span> <input id="fval" inputmode="decimal"></label>
           <label class="field">Max frames <input id="fmax" inputmode="numeric" value="12"></label>
         </div>
-        <div class="small muted" id="fnote">Audio only. Video files and links can have frames grabbed for the Visuals tab, now or later from the run's player.</div>
+        <div class="small muted" id="fnote">You can also grab frames later from the Visuals tab.</div>
       </section>
 
       <section class="step">
@@ -113,6 +113,17 @@
           <label class="det" style="--c:var(--acc)"><input type="checkbox" name="det" value="continuity" checked><span class="sw"></span><span><b>Continuity</b><small>Repeated sound and timing changes</small></span></label>
           <label class="det" style="--c:var(--tone)"><input type="checkbox" name="det" value="tones" checked><span class="sw"></span><span><b>Sirens &amp; phone tones</b><small>Country-specific sirens and dial tones</small></span></label>
         </div>
+        <label class="field" style="margin-top:1rem">Lip reading · experimental
+          <select id="lipmode">
+            <option value="off">Off</option>
+            <option value="auto">Automatic · use speech hints when available</option>
+            <option value="visual">Visual only · ignore audio for lip reading</option>
+            <option value="compare">Compare independent visual and audio results</option>
+            <option value="assisted">Audio-assisted · also show independent results</option>
+          </select>
+        </label>
+        <p class="small muted">English video · non-commercial research only. Enable Speech for transcript comparison.
+          <span id="lipready"></span></p>
       </section>
 
       <section class="step">
@@ -282,6 +293,7 @@
       <div id="evidence"></div>
     </section>
 
+    <section class="card" id="lipcard" hidden></section>
     <section class="card" id="timelinecard" hidden></section>
     <section class="card" id="claudecard">
       <div class="row"><h2><span class="ddot" style="--c:var(--acc)"></span>AI synthesis</h2><span class="spacer"></span><button id="claudebtn" class="btn">Run AI</button></div>
@@ -345,6 +357,6 @@
   </section>
 </main>
 </div>
-<script src="/static/app.js?v=30"></script>
+<script src="/static/app.js?v=31"></script>
 </body>
 </html>

@@ -494,6 +494,20 @@ def _bio(report, d, out_dir) -> str:
     return "".join(out)
 
 
+def _lipreading(d):
+    x = d.get("lipreading")
+    if not x:
+        return ""
+    if x.get("status") != "ok":
+        return note(e(x.get("reason") or x.get("error") or x.get("status")), "warn")
+    rows = []
+    for r in x["segments"]:
+        rows.append([f"{_t(r['start'])}–{_t(r['end'])}", e(r["track"]), e(r["text"] or "No readable speech"),
+                     e(r.get("audio") or "—"), e(r.get("assisted") or "—"), e(r["comparison"])])
+    return (note(e(x["note"]), "warn") + e(f"{x['model']} · {x['mode']} · {x['interpretation']}")
+            + table(["Time", "Track", "Tentative visual", "Audio", "Audio-assisted", "Comparison"], rows))
+
+
 def _speech(d) -> str:
     x = d.get("speech") or {}
     if not x:
@@ -681,6 +695,7 @@ def render_html(report: dict, out_dir: str | Path, dst: str | Path) -> Path:
             "Review markers and scores are not calibrated probabilities."),
         ("claude", "AI synthesis", _claude(report), ""),
         ("visuals", "Visual geolocation", _visuals(report, out_dir), "Screengrabs and video frames, the clues read from them, and candidate locations."),
+        ("lipreading", "Visible speech", _lipreading(d), ""),
         ("speech", "Speech & language", _speech(d), ""),
         ("bio", "Wildlife sounds", _bio(report, d, out_dir), ""),
         ("tones", "Phone tones & sirens", _tones(d), ""),

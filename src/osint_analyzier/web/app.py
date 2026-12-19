@@ -27,6 +27,7 @@ from ..detectors import enf as enf_mod
 from ..detectors import enf_grids as enf_mod_grids
 from ..detectors import gbif as gbif_mod
 from ..instagram import is_instagram_url, parse_instagram_url
+from ..detectors import lipreading as lips
 from ..pipeline import DETECTORS, Options, analyze, analyze_instagram, analyze_url, capabilities
 from ..youtube import YouTubeError, download_video, parse_youtube_url
 
@@ -185,6 +186,7 @@ async def api_analyze(
     recorded_at: str = Form(""), whisper_model: str = Form("base"), language: str = Form(""),
     use_birdnet: bool = Form(True), gbif: bool = Form(True), claude: bool = Form(False), ai_backend: Provider = Form("claude"),
     verify_birds: bool = Form(False), local_translation: bool = Form(False), diarize: bool = Form(False), multilingual: bool = Form(False), enhance: bool = Form(False),
+    lipreading: lips.Mode = Form("off"),
     start_s: str = Form(""), duration_s: str = Form(""),
     enf_match: bool = Form(True), enf_from: str = Form(""), enf_to: str = Form(""),
 ):
@@ -200,6 +202,7 @@ async def api_analyze(
     opts.diarize = diarize
     opts.multilingual = multilingual
     opts.enhance = enhance
+    opts.lipreading = lipreading
     jdir = _new_run_dir()
     src = jdir / ("input_" + re.sub(r"[^A-Za-z0-9._-]", "_", name)[:120])
     try:
@@ -227,6 +230,7 @@ async def api_analyze_url(
     recorded_at: str = Form(""), whisper_model: str = Form("base"), language: str = Form(""),
     use_birdnet: bool = Form(True), gbif: bool = Form(True), claude: bool = Form(False), ai_backend: Provider = Form("claude"),
     verify_birds: bool = Form(False), local_translation: bool = Form(False), diarize: bool = Form(False), multilingual: bool = Form(False), enhance: bool = Form(False),
+    lipreading: lips.Mode = Form("off"),
     start_s: str = Form(""), duration_s: str = Form(""),
     enf_match: bool = Form(True), enf_from: str = Form(""), enf_to: str = Form(""),
 ):
@@ -242,6 +246,7 @@ async def api_analyze_url(
     opts.diarize = diarize
     opts.multilingual = multilingual
     opts.enhance = enhance
+    opts.lipreading = lipreading
     jdir = _new_run_dir()
     if enf_reference is not None and enf_reference.filename:
         ref = jdir / "enf_reference.csv"
@@ -311,6 +316,16 @@ def run_status(run_id: str):
 def get_run(run_id: str):
     j = _job(run_id)
     return {k: j.get(k) for k in ("id", "status", "log", "report", "error", "file")}
+
+
+@app.get("/api/runs/{run_id}/lip-video")
+def lip_video(run_id: str):
+    j = _job(run_id)
+    if ((j.get("report") or {}).get("detectors", {}).get("lipreading") or {}).get("segments"):
+        path = visuals.find_video(j["dir"])
+        if path and not path.is_symlink():
+            return FileResponse(path, headers={"X-Content-Type-Options": "nosniff"})
+    raise HTTPException(404, "No video for lip review")
 
 
 @app.get("/api/runs/{run_id}/audio")

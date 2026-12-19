@@ -23,6 +23,7 @@ osint-analyzier web            # opens http://127.0.0.1:8765 in your browser
 | **Bioacoustics** | **BirdNET** species detection (optional extra), a spectral bird-band fallback that always runs, and **GBIF** occurrence-by-country range lookups (cached) to see where the detected species overlap | ✅ fallback + GBIF · BirdNET is optional |
 | **Environmental sounds** | Local YAMNet timeline and optional reference WAV matching | Requires local model or references |
 | **Continuity and context** | Repeated audio, abrupt changes, stream timing, high-rate lighting flicker, candidate sun and weather checks | Some checks need coordinates, dates or observations |
+| **Lip reading** | Experimental English visual transcription of video, including silent clips. Compare with Whisper and replay individual face tracks with a magnified mouth view. | [Optional setup](#lip-reading) · non-commercial research only |
 | **Speech / dialect terms** | Local Whisper transcription (faster-whisper or openai-whisper), detected language + probability, timestamped segments, and heuristic clue extraction (places, currencies, regional slang, phone/address/postcode patterns) | optional extra |
 | **Sirens & phone tones** | Finds steady, pure tones and matches their frequencies and on/off cadence to national telephone tone plans (ITU-T E.180: NANP, UK double-ring, CEPT 425 Hz, French, Russian, Japanese, Chinese, Indian). Tracks the dominant pitch in 300–2500 Hz to classify sirens as hi-lo two-tone (with an interval hint) or wail / yelp / phaser sweeps | ✅ |
 | **Visuals (screengrabs / video frames)** | Web UI *Visuals* tab, or an images-only run from the *Screengrabs* input tab. Adds images by upload or grabs frames from the run's video (at given times, every N s, or on scene changes; YouTube runs download the ≤720p video stream on first use). Then: EXIF GPS/time → OCR (tesseract, if installed) → AI vision clue extraction (text, businesses, road-sign conventions, plates, architecture, vegetation, driving side → country / region / place guess) → business location (the selected model is asked, text only, where in the assumed city the businesses seen together are, with coordinates; runs automatically after the analysis) and an OpenStreetMap lookup to pin the place guess → Street View / Mapillary / OSM links to verify. People are never identified | ✅ (AI + network for steps 3–4) |
@@ -57,6 +58,21 @@ export OSINT_CLAUDE_CLI_TIMEOUT=90               # optional: seconds to wait for
 export OSINT_CLAUDE_MODEL=claude-sonnet-4-5      # optional model override
 export OPENSKY_CLIENT_ID=... OPENSKY_CLIENT_SECRET=...   # optional: historical OpenSky lookups
 ```
+
+### Lip reading
+
+The [English Auto-AVSR weights](https://huggingface.co/eschmechel/auto-avsr-lrs3-vsr-int8-onnx) are restricted to **non-commercial research**. Lip reading is off by default. The optional installer uses `uv` to create a separate Python 3.12 environment and verifies the downloaded models. Run setup and start the app from the same directory, or set `OSINT_LIPREADING_DIR` to an absolute directory for both.
+
+```bash
+osint-analyzier setup-lipreading
+osint-analyzier doctor
+osint-analyzier analyze interview.mp4 --detectors speech --lipreading compare --duration 30
+osint-analyzier analyze silent.mp4 --lipreading visual --duration 30 --offline
+```
+
+In the web app, choose **Lip reading** under the detectors. Start with a short, well-lit clip and a clear front view. Use **Compare** with Speech enabled to check the visual guess against Whisper. Select a time in **Visible speech** for half-speed replay. Browser playback depends on the original video codec. YouTube runs download a video stream when lip reading needs it.
+
+Treat the output as a lead. Names, numbers and locations are especially easy to misread. See [modes, privacy and limitations](docs/analysis.md#lip-reading) before sharing results.
 
 ## CLI
 

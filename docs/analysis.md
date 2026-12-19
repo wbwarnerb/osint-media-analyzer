@@ -68,3 +68,21 @@ Run `python docs/benchmark.py labels.jsonl` on independently labeled reports. On
 ```
 
 Paths are relative to the manifest. Omit unavailable annotations. Place precision and recall compare distinct transcript mentions. Word error uses case-folded word tokens, so numeric spelling and languages without spaces need additional review. Top-three matching uses literal place names from AI location strings or flattened local candidates. Keep model comparisons on identical, independently sourced media. Include negatives, silent clips, noise, code switching, edits and misleading place mentions.
+
+## Lip reading
+
+The detector runs locally on CPU with FFmpeg, MediaPipe Face Landmarker and [Auto-AVSR visual CTC](https://huggingface.co/eschmechel/auto-avsr-lrs3-vsr-int8-onnx). The English weights are for non-commercial research only. They are installed separately in `.models/lipreading` by default. Setup needs internet access. Once installed, local video inference works offline.
+
+| `--lipreading` | What you get |
+|---|---|
+| `off` | Default. No face processing. |
+| `visual` | English guesses from the video alone, including silent or dubbed material. Independently enabled audio detectors still run on files with sound. |
+| `compare` | Independent visual guesses alongside overlapping Whisper text, with word overlap and a timing hint where possible. |
+| `assisted` | Adds a second decode biased toward high-scoring Whisper words near their timestamps. This guess depends on the audio. |
+| `auto` | Uses hints if available, otherwise falls back to comparison or visual only. |
+
+Enable Speech with faster-whisper to supply word timings. Assisted mode falls back like auto if timestamps are unavailable. Except in visual mode, a known non-English audio language skips analysis. Silent or unidentified speech can still produce plausible English guesses in the wrong language.
+
+The worker samples 25 frames per second, tracks up to four faces at once and processes windows of up to ten seconds. Small, tilted, blurred, intermittent or nearly motionless mouths can yield no text. Track numbers are temporary and may switch when faces cross or the camera cuts. Word overlap measures sequence similarity. Token scores describe the decoder output. Neither measures transcription accuracy. A positive timing hint means sound energy followed mouth movement. Music, editing and other speakers can distort it. Disagreement alone cannot establish dubbing or manipulation.
+
+The web app retains the source media in the run directory. The JSON report includes timestamps, tentative text and sampled mouth positions for replay. Mouth crops stay in memory. Browser zoom uses the original video. Optional AI synthesis receives structured findings including text guesses, with mouth positions removed. Visual frame analysis is a separate action. Lip-reading guesses never contribute to the local place scoring or speech/OCR cross-checks.

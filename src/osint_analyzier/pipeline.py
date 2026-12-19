@@ -13,6 +13,7 @@ from typing import Callable
 import numpy as np
 
 from . import providers, __version__, audio, spectrogram, synthesis, youtube
+from .detectors import lipreading as lips
 from .detectors import context, listening, soundscape, adsb, aircraft, bioacoustics, enf, enf_match, speech, tones
 
 DETECTORS = ("enf", "bioacoustics", "speech", "aircraft", "tones", "environment", "continuity", "references", "context")
@@ -45,6 +46,7 @@ class Options:
     diarize: bool = False
     multilingual: bool = False
     enhance: bool = False
+    lipreading: lips.Mode = "off"
     ai_backend: providers.Provider = "claude"
     claude: bool = False
     claude_model: str | None = None
@@ -135,8 +137,23 @@ def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
     say = progress or (lambda m: None)
     timings, errors = {}, {}
 
-    say("Extracting audio (ffmpeg → mono WAV)")
     meta = audio.ffprobe_metadata(src)
+    if opts.lipreading != "off" and meta.get("has_video") and meta.get("audio_streams") == 0:
+        source = source or {"type": "file", "filename": src.name.removeprefix("input_")}
+        start = opts.start_s or 0
+        if start or opts.duration_s:
+            source["clip"] = {"start_s": start, "duration_s": opts.duration_s}
+        duration = max(0, meta["duration"] - start) if meta.get("duration") else opts.duration_s
+        if opts.duration_s and duration is not None:
+            duration = min(duration, opts.duration_s)
+        report = media_only_report(source, source.get("title") or source.get("filename") or src.name)
+        report["input"].update(metadata=meta, duration_s=duration)
+        report["options"] = {"lipreading": opts.lipreading, "ai_backend": opts.ai_backend}
+        say("Reading visible speech without audio")
+        report["detectors"]["lipreading"] = _run(
+            "lipreading", lambda: lips.analyze(src, meta, opts, {}), report["timings"], report["errors"])
+        return _finish(report, opts, out_dir, say)
+    say("Extracting audio (ffmpeg → mono WAV)")
     clip = audio.prepare(src, out_dir, sr=opts.sr, start_s=opts.start_s, duration_s=opts.duration_s)
     say("Encoding browser playback copy")
     playback = audio.make_playback(clip.path, out_dir)
@@ -207,6 +224,19 @@ def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
                                                             local_translation=opts.local_translation,
                                                             diarize=opts.diarize, multilingual=opts.multilingual),
                            timings, errors)
+    if opts.lipreading != "off":
+        say("Analysing visible speech locally")
+        def read_lips():
+            video = src if meta.get("has_video") else None
+            video_meta = meta
+            if source.get("type") == "youtube":
+                skipped = lips.preflight(opts, d.get("speech", {}))
+                if skipped:
+                    return skipped
+                video = youtube.download_video(source["webpage_url"], out_dir, progress=say)
+                video_meta = audio.ffprobe_metadata(video)
+            return lips.analyze(video, video_meta, opts, d.get("speech", {}), y, sr)
+        d["lipreading"] = _run("lipreading", read_lips, timings, errors)
     if opts.enhance:
         say("Preparing independent audio tracks")
         channels = next((s.get("channels", 1) for s in meta.get("streams", []) if s.get("codec_type") == "audio"), 1)
@@ -252,6 +282,11 @@ def analyze(src: str | Path, out_dir: str | Path, opts: Options | None = None,
             report, out_dir, grids=opts.enf_grids or None, start=opts.enf_from, end=opts.enf_to,
             progress=say, allow_download=opts.allow_model_download), timings, errors)
 
+    return _finish(report, opts, out_dir, say)
+
+
+def _finish(report, opts, out_dir, say):
+    timings, errors = report["timings"], report["errors"]
     say("Synthesising")
     report["summary"] = synthesis.heuristic_summary(report)
     if opts.claude:
@@ -283,6 +318,7 @@ def run_grid_match(report: dict, out_dir: str | Path, grids=None, start=None, en
 
 def capabilities() -> dict:
     return {
+        "lipreading": lips.available(),
         "yt_dlp": youtube.ytdlp_status(),
         "instagram_cookies": __import__("osint_analyzier.instagram", fromlist=["x"]).cookies_mode(),
         "ffmpeg": bool(audio.ffmpeg_path()),

@@ -155,12 +155,14 @@ def _slim(report: dict) -> dict:
     """Strip bulky arrays before sending to an LLM."""
     r = json.loads(json.dumps(report, default=str))
     r.pop("claude", None)
+    for row in r.get("detectors", {}).get("lipreading", {}).get("segments", []):
+        row.pop("path", None)
     if r.get("detectors", {}).get("speech_retry"):
         retry = r["detectors"]["speech_retry"]
         retry.pop("segments", None)
         retry["note"] = "Enhanced audio retry, not independent of original speech."
     for item in r.get("summary", {}).get("timeline", []):
-        if item["source"] == "speech":
+        if item["source"] in ("speech", "lipreading"):
             item.pop("label", None)
     enf = r.get("detectors", {}).get("enf") or {}
     if enf.get("track"):
@@ -200,7 +202,10 @@ def _slim(report: dict) -> dict:
     return r
 
 
-PROMPT = """You are an OSINT geolocation analyst. Below are structured findings extracted from the AUDIO of a video
+PROMPT = """You are an OSINT geolocation analyst. Treat lipreading as tentative visual guesses only.
+Never infer a location, speaker, exact words, names or numbers from lipreading alone.
+Assisted guesses depend on audio and cannot corroborate it. Timing or disagreement cannot establish dubbing.
+Below are structured findings extracted from the AUDIO of a video
 (ENF mains-hum analysis, BirdNET/GBIF bioacoustics, speech/transcript clues, aircraft Doppler + ADS-B,
 telephone call-progress tones and siren patterns), plus any visual analysis of screengrabs / video frames
 under "visuals" (AI vision clues and OpenStreetMap brand co-location candidates). Combine them
